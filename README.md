@@ -1,18 +1,43 @@
-# SoundPuff
+<p align="center"><img src="docs/banner.png" alt="SoundPuff" width="100%"></p>
 
-**English** | [日本語](README.ja.md)
+<p align="center">
+  <b>English</b> | <a href="README.ja.md">日本語</a>
+</p>
 
-A lightweight native SoundCloud desktop client for Windows and macOS, written in Rust (egui).
-Unofficial — not affiliated with SoundCloud.
+<p align="center">
+  <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><img src="https://img.shields.io/github/v/release/CaptainJF/SoundPuff?color=ff5500&label=release" alt="Release"></a>
+  <a href="https://github.com/CaptainJF/SoundPuff/releases"><img src="https://img.shields.io/github/downloads/CaptainJF/SoundPuff/total?color=ff7a1a" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-333" alt="Platform">
+  <img src="https://img.shields.io/badge/built%20with-Rust-b7410e?logo=rust" alt="Rust">
+</p>
 
-- Light / dark / match-device theme, Japanese / English UI
-- Custom backgrounds (images, GIFs, videos, Wallpaper Engine)
-- Visualizer, spatial audio, sleep timer, downloads
-- In-app updates
+<p align="center">
+  A lightweight native SoundCloud desktop client for Windows and macOS, written in Rust (egui).<br>
+  <sub>Unofficial — not affiliated with SoundCloud.</sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><b>⬇ Download the latest release</b></a>
+</p>
+
+<p align="center"><img src="docs/player.gif" alt="Now playing with the visualizer" width="90%"></p>
+
+## Features
+
+| | |
+|---|---|
+| 🎨 **Looks** | Light / dark / match-device theme, custom backgrounds (images, GIFs, videos, Wallpaper Engine) |
+| 🎧 **Listening** | Visualizer, spatial audio (3D), sleep timer, comments and lyrics beside the artwork |
+| ⬇️ **Downloads** | Save tracks to your Music folder |
+| 🌐 **Language** | Japanese / English UI |
+| 🔄 **Updates** | Checks GitHub Releases and updates itself, verified by SHA-256 |
+| 🪶 **Light** | Native Rust app — no browser engine inside |
+
+<p align="center"><img src="docs/profile.png" alt="Artist page" width="90%"></p>
 
 ## Install
 
-**Windows:** download `SoundPuff-setup-<version>.exe` from [Releases](https://github.com/CaptainJF/SoundPuff/releases) and run it.
+**Windows (10/11):** download `SoundPuff-setup-<version>.exe` from [Releases](https://github.com/CaptainJF/SoundPuff/releases/latest) and run it.
 For a portable copy, unzip `SoundPuff.zip` and start `SoundPuff.exe`.
 
 **macOS (11+, Apple silicon and Intel):** download `SoundPuff-macos.zip`, unzip it and move `SoundPuff.app` to Applications. The app isn't signed by Apple, so the first time right-click it and choose **Open**.

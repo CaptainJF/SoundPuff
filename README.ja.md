@@ -1,18 +1,43 @@
-# SoundPuff
+<p align="center"><img src="docs/banner.png" alt="SoundPuff" width="100%"></p>
 
-[English](README.md) | **日本語**
+<p align="center">
+  <a href="README.md">English</a> | <b>日本語</b>
+</p>
 
-Rust（egui）で作った、軽量な Windows・macOS 向け SoundCloud デスクトップクライアントです。
-非公式アプリで、SoundCloud とは関係ありません。
+<p align="center">
+  <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><img src="https://img.shields.io/github/v/release/CaptainJF/SoundPuff?color=ff5500&label=release" alt="Release"></a>
+  <a href="https://github.com/CaptainJF/SoundPuff/releases"><img src="https://img.shields.io/github/downloads/CaptainJF/SoundPuff/total?color=ff7a1a" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-333" alt="Platform">
+  <img src="https://img.shields.io/badge/built%20with-Rust-b7410e?logo=rust" alt="Rust">
+</p>
 
-- テーマ（ライト／ダーク／デバイスに合わせる）、日本語／英語の表示切り替え
-- 好きな背景（画像・GIF・動画・Wallpaper Engine）
-- ビジュアライザー、立体音響、スリープタイマー、ダウンロード
-- アプリ内アップデート
+<p align="center">
+  Rust（egui）で作った、軽量な Windows・macOS 向け SoundCloud デスクトップクライアントです。<br>
+  <sub>非公式アプリで、SoundCloud とは関係ありません。</sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><b>⬇ 最新版をダウンロード</b></a>
+</p>
+
+<p align="center"><img src="docs/player.gif" alt="ビジュアライザー付きの再生画面" width="90%"></p>
+
+## できること
+
+| | |
+|---|---|
+| 🎨 **見た目** | テーマ（ライト／ダーク／デバイスに合わせる）、好きな背景（画像・GIF・動画・Wallpaper Engine） |
+| 🎧 **再生** | ビジュアライザー、立体音響（3D）、スリープタイマー、ジャケットの横にコメントや歌詞 |
+| ⬇️ **ダウンロード** | 曲をミュージックフォルダに保存 |
+| 🌐 **言語** | 日本語／英語の表示切り替え |
+| 🔄 **アップデート** | GitHub Releases を確認して自動で更新（SHA-256 で照合） |
+| 🪶 **軽い** | Rust 製のネイティブアプリで、ブラウザを内蔵していません |
+
+<p align="center"><img src="docs/profile.png" alt="アーティストページ" width="90%"></p>
 
 ## インストール
 
-**Windows:** [Releases](https://github.com/CaptainJF/SoundPuff/releases) から `SoundPuff-setup-<バージョン>.exe` をダウンロードして実行してください。
+**Windows（10/11）:** [Releases](https://github.com/CaptainJF/SoundPuff/releases/latest) から `SoundPuff-setup-<バージョン>.exe` をダウンロードして実行してください。
 インストール不要で使いたい場合は `SoundPuff.zip` を展開して `SoundPuff.exe` を起動します。
 
 **macOS（11 以降、Apple シリコン・Intel 両対応）:** `SoundPuff-macos.zip` をダウンロードして展開し、`SoundPuff.app` をアプリケーションフォルダに移します。Apple の署名がないため、初回だけ右クリック →「開く」で起動してください。
