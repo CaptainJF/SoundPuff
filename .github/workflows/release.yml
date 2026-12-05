@@ -1,0 +1,39 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" installer\SoundPuff.iss
+      - name: Package
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p out/SoundPuff
+          cp target/release/soundcloud-rs.exe out/SoundPuff/SoundPuff.exe
+          cp installer/Output/SoundPuff-setup-$v.exe out/
+          cd out
+          7z a -tzip SoundPuff.zip SoundPuff >/dev/null
+          sha256sum SoundPuff.zip SoundPuff-setup-$v.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/SoundPuff.zip
+            out/SoundPuff-setup-*.exe
+            out/SHA256SUMS.txt
+          generate_release_notes: true
