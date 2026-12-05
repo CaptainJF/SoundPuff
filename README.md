@@ -29,6 +29,7 @@
 | 🎨 **Looks** | Light / dark / match-device theme, custom backgrounds (images, GIFs, videos, Wallpaper Engine) |
 | 🎧 **Listening** | Visualizer, spatial audio (3D), sleep timer, comments and lyrics beside the artwork |
 | ⬇️ **Downloads** | Save tracks to your Music folder |
+| 🎮 **Discord** | Shows what you're playing on your Discord profile (Rich Presence) |
 | 🌐 **Language** | English / Japanese / Korean UI |
 | 🔄 **Updates** | Checks GitHub Releases and updates itself, verified by SHA-256 |
 | 🪶 **Light** | Native Rust app — no browser engine inside |

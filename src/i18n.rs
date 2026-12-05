@@ -362,6 +362,10 @@ const EN: &[(&str, &str)] = &[
     ("デバイスに合わせる", "Match device"),
     ("ライト", "Light"),
     ("ダーク", "Dark"),
+    ("Discord に表示する", "Show on Discord"),
+    ("再生中の曲を Discord のプロフィールに出します", "Shows the song you're playing on your Discord profile"),
+    ("一時停止中は表示を消す", "Hide while paused"),
+    ("止めている間は Discord に何も出しません", "Shows nothing on Discord while paused"),
 ];
 
 const KO: &[(&str, &str)] = &[
@@ -598,6 +602,10 @@ const KO: &[(&str, &str)] = &[
     ("デバイスに合わせる", "기기 설정에 맞추기"),
     ("ライト", "라이트"),
     ("ダーク", "다크"),
+    ("Discord に表示する", "Discord에 표시"),
+    ("再生中の曲を Discord のプロフィールに出します", "재생 중인 곡을 Discord 프로필에 표시합니다"),
+    ("一時停止中は表示を消す", "일시 정지 중에는 숨기기"),
+    ("止めている間は Discord に何も出しません", "멈춰 있는 동안 Discord에 아무것도 표시하지 않습니다"),
 ];
 
 #[cfg(test)]

@@ -5,6 +5,23 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.8
+
+日本語
+- Discord のプロフィールに、再生中の曲（ジャケット・再生バー・いいね数・再生数）を表示するようにしました
+- 一時停止中にアーティストのページを開いていると、そのプロフィールを Discord に表示します
+- 設定でオフにしたり、一時停止中は消したりできます
+
+English
+- Shows the song you're playing on your Discord profile (cover, progress bar, likes and plays)
+- While paused on an artist's page, Discord shows that profile
+- Can be turned off, or hidden while paused, in Settings
+
+한국어
+- 재생 중인 곡을 Discord 프로필에 표시합니다 (커버·재생 바·좋아요 수·재생 수)
+- 일시 정지 중에 아티스트 페이지를 열면 그 프로필을 Discord에 표시합니다
+- 설정에서 끄거나 일시 정지 중에는 숨길 수 있습니다
+
 ## v0.1.7
 
 日本語

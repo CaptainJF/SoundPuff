@@ -8,6 +8,7 @@ mod api;
 mod i18n;
 mod update;
 mod media;
+mod discord;
 mod background;
 mod download;
 mod login;
@@ -284,6 +285,10 @@ struct App {
     hwnd: isize,
     /// The media keys and the OS's media overlay (made once the window is there).
     media: Option<media::Media>,
+    /// Discord Rich Presence, while it's on (settings), and "hide while paused".
+    discord: Option<discord::Presence>,
+    discord_on: bool,
+    discord_hide_paused: bool,
     media_tried: bool,
     /// The sidebar folded to a rail of icons (ytm-rs's ☰), kept for the next launch.
     side_rail: bool,
@@ -452,6 +457,9 @@ impl App {
             fullscreen: std::env::var("SC_FULLSCREEN").is_ok(),
             hwnd: 0,
             media: None,
+            discord: None,
+            discord_on: prefs_get("discord").is_none_or(|v| v != "off"),
+            discord_hide_paused: prefs_get("discord_hide_paused").is_some_and(|v| v == "on"),
             media_tried: false,
             seek_on_start: None,
             bell_out: false,
@@ -2974,7 +2982,8 @@ impl App {
 
     fn save_prefs(&self) {
         let theme = ["system", "light", "dark"][self.theme.min(2)];
-        let _ = std::fs::write(prefs_path(), format!("theme={theme}\nlang={}\n", self.lang.code()));
+        let onoff = |b: bool| if b { "on" } else { "off" };
+        let _ = std::fs::write(prefs_path(), format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused)));
     }
 
     fn settings_dialog(&mut self, ctx: &egui::Context) {
@@ -3007,6 +3016,11 @@ impl App {
                 self.lang = i18n::Lang::ALL[li];
                 changed = true;
             }
+            ui.add_space(18.0);
+            ui.label(RichText::new("Discord").size(14.0).color(dim()));
+            ui.add_space(2.0);
+            changed |= background::toggle(ui, tl("Discord に表示する"), tl("再生中の曲を Discord のプロフィールに出します"), &mut self.discord_on, true);
+            changed |= background::toggle(ui, tl("一時停止中は表示を消す"), tl("止めている間は Discord に何も出しません"), &mut self.discord_hide_paused, self.discord_on);
             ui.add_space(22.0);
             ui.horizontal(|ui| {
                 ui.add_space(420.0 - 90.0);
@@ -5063,6 +5077,44 @@ impl eframe::App for App {
         if let Some(m) = &mut self.media {
             let track = self.current.and_then(|i| self.queue.get(i));
             m.show(track, self.paused || self.song.is_none());
+        }
+        // Discord: what's playing (nothing when it's off, or paused with "hide while paused").
+        if self.discord_on {
+            let paused = self.paused || self.song.is_none();
+            let now = self.current.and_then(|i| self.queue.get(i)).filter(|_| !(paused && self.discord_hide_paused)).map(|t| discord::Now {
+                title: t.title.clone(),
+                artist: t.artist.clone(),
+                cover: t.artwork.as_ref().map(|u| u.replace("-large.", "-t500x500.")),
+                link: t.permalink.clone(),
+                artist_link: t.uploader.url.clone(),
+                paused,
+                position: self.song.as_ref().map_or(0.0, |s| s.position()),
+                duration: t.duration_ms as f64 / 1000.0,
+                profile: false,
+                likes: t.likes,
+                plays: t.plays,
+            });
+            // Paused (or nothing playing) on someone's page: that profile instead.
+            let viewing = (self.view == View::Search && !self.np_open).then(|| self.artist.as_ref()).flatten();
+            let now = match viewing {
+                Some(u) if paused || now.is_none() => Some(discord::Now {
+                    title: u.name.clone(),
+                    artist: String::new(),
+                    cover: u.avatar.as_ref().map(|a| a.replace("-large.", "-t500x500.")),
+                    link: u.url.clone(),
+                    artist_link: String::new(),
+                    paused: true,
+                    position: 0.0,
+                    duration: 0.0,
+                    profile: true,
+                    likes: u.followers,
+                    plays: u.tracks,
+                }),
+                _ => now,
+            };
+            self.discord.get_or_insert_with(discord::Presence::new).show(now);
+        } else if let Some(mut d) = self.discord.take() {
+            d.show(None);
         }
         // Full screen is Now playing's: closed (a link to an artist, ⌄, Esc), it goes too.
         if self.fullscreen && !self.np_open && self.current.is_some() {

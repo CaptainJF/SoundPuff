@@ -866,7 +866,7 @@ fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInc
 }
 
 /// A row with a name, a line of explanation, and an on/off switch on the right.
-fn toggle(ui: &mut egui::Ui, label: &str, desc: &str, v: &mut bool, enabled: bool) -> bool {
+pub fn toggle(ui: &mut egui::Ui, label: &str, desc: &str, v: &mut bool, enabled: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
     let resp = if enabled { resp } else { resp.on_hover_text(tl("「動く背景」がオンのときに使えます")) };
     let p = ui.painter();
