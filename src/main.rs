@@ -3039,8 +3039,8 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             ui.add_space(4.0);
             ui.label(RichText::new(tlf(tl("今のバージョン: v{}"), &[&update::current()])).size(13.0).color(dim()));
             // What's new: each version's points, newest first.
-            let en = crate::i18n::english();
-            let groups: Vec<(String, Vec<String>)> = r.notes.iter().map(|(v, n)| (v.clone(), update::points(n, en))).filter(|(_, p)| !p.is_empty()).collect();
+            let lang = crate::i18n::code();
+            let groups: Vec<(String, Vec<String>)> = r.notes.iter().map(|(v, n)| (v.clone(), update::points(n, lang))).filter(|(_, p)| !p.is_empty()).collect();
             if !groups.is_empty() {
                 ui.add_space(16.0);
                 egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -5966,6 +5966,12 @@ fn setup_style(ctx: &egui::Context) {
     if let Some(font) = font_file("C:/Windows/Fonts/NotoSansJP-Bold.ttf").or_else(|| font_file("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc")) {
         fonts.font_data.insert("jp-bold".into(), Arc::new(font));
         bold_list.insert(0, "jp-bold".into());
+    }
+    // Hangul in bold too (the Japanese bold has none).
+    if let Some(font) = font_file("C:/Windows/Fonts/malgunbd.ttf") {
+        fonts.font_data.insert("ko-bold".into(), Arc::new(font));
+        let at = bold_list.iter().position(|n| n == "ko").unwrap_or(bold_list.len());
+        bold_list.insert(at, "ko-bold".into());
     }
     fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_list);
     ctx.set_fonts(fonts);

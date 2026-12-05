@@ -205,11 +205,13 @@ mod tests {
     }
 }
 
-/// The points of one release's notes in the language shown: the `- ` lines under
-/// `<!-- ja -->` or `<!-- en -->` (all of them if the notes aren't split by language).
-pub fn points(notes: &str, english: bool) -> Vec<String> {
-    let want = if english { "<!-- en -->" } else { "<!-- ja -->" };
-    let split = notes.lines().any(|l| l.trim() == "<!-- ja -->" || l.trim() == "<!-- en -->");
+/// The points of one release's notes in language `lang` ("ja", "en", "ko"): the `- `
+/// lines under `<!-- ja -->`, `<!-- en -->` or `<!-- ko -->`; English if there's no section
+/// in that language, and all of them if the notes aren't split by language.
+pub fn points(notes: &str, lang: &str) -> Vec<String> {
+    let has = |code: &str| notes.lines().any(|l| l.trim() == format!("<!-- {code} -->"));
+    let split = ["ja", "en", "ko"].iter().any(|c| has(c));
+    let want = format!("<!-- {} -->", if has(lang) { lang } else { "en" });
     let mut on = !split;
     let mut out = Vec::new();
     for l in notes.lines() {
@@ -229,24 +231,18 @@ mod notes_tests {
 
     #[test]
     fn points_by_language() {
-        let n = "<!-- ja -->
-- 日本語の点
-- 二つ目
-
-<!-- en -->
-- An English point
-
-**Full Changelog**: https://x";
-        assert_eq!(points(n, false), vec!["日本語の点", "二つ目"]);
-        assert_eq!(points(n, true), vec!["An English point"]);
+        let n = "<!-- ja -->\n- 日本語の点\n- 二つ目\n\n<!-- en -->\n- An English point\n\n**Full Changelog**: https://x";
+        assert_eq!(points(n, "ja"), vec!["日本語の点", "二つ目"]);
+        assert_eq!(points(n, "en"), vec!["An English point"]);
+        // No Korean section: English.
+        assert_eq!(points(n, "ko"), vec!["An English point"]);
+        let k = format!("{n}\n<!-- ko -->\n- 한국어");
+        assert_eq!(points(&k, "ko"), vec!["한국어"]);
     }
 
     #[test]
     fn points_unsplit_and_empty() {
-        assert_eq!(points("- one
-* two
-text", false), vec!["one", "two"]);
-        assert!(points("**Full Changelog**: https://x", true).is_empty());
+        assert_eq!(points("- one\n* two\ntext", "ja"), vec!["one", "two"]);
+        assert!(points("**Full Changelog**: https://x", "en").is_empty());
     }
-
 }

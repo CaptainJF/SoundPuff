@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.png" alt="SoundPuff" width="100%"></p>
 
 <p align="center">
-  <b>English</b> | <a href="README.ja.md">日本語</a>
+  <b>English</b> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a>
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 | 🎨 **Looks** | Light / dark / match-device theme, custom backgrounds (images, GIFs, videos, Wallpaper Engine) |
 | 🎧 **Listening** | Visualizer, spatial audio (3D), sleep timer, comments and lyrics beside the artwork |
 | ⬇️ **Downloads** | Save tracks to your Music folder |
-| 🌐 **Language** | Japanese / English UI |
+| 🌐 **Language** | English / Japanese / Korean UI |
 | 🔄 **Updates** | Checks GitHub Releases and updates itself, verified by SHA-256 |
 | 🪶 **Light** | Native Rust app — no browser engine inside |
 

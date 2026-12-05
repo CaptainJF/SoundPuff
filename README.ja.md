@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.png" alt="SoundPuff" width="100%"></p>
 
 <p align="center">
-  <a href="README.md">English</a> | <b>日本語</b>
+  <a href="README.md">English</a> | <b>日本語</b> | <a href="README.ko.md">한국어</a>
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 | 🎨 **見た目** | テーマ（ライト／ダーク／デバイスに合わせる）、好きな背景（画像・GIF・動画・Wallpaper Engine） |
 | 🎧 **再生** | ビジュアライザー、立体音響（3D）、スリープタイマー、ジャケットの横にコメントや歌詞 |
 | ⬇️ **ダウンロード** | 曲をミュージックフォルダに保存 |
-| 🌐 **言語** | 日本語／英語の表示切り替え |
+| 🌐 **言語** | 日本語／英語／韓国語の表示切り替え |
 | 🔄 **アップデート** | GitHub Releases を確認して自動で更新（SHA-256 で照合） |
 | 🪶 **軽い** | Rust 製のネイティブアプリで、ブラウザを内蔵していません |
 

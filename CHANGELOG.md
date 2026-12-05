@@ -2,7 +2,18 @@
 
 Each version's section goes into its GitHub release, and the app shows it in the update
 dialog: the lines starting with `- ` under `<!-- ja -->` in Japanese, under `<!-- en -->`
-in English.
+in English and under `<!-- ko -->` in Korean (English is shown where there's no Korean).
+
+## v0.1.7
+
+<!-- ja -->
+- 韓国語に対応しました（設定 → 言語）
+
+<!-- en -->
+- Korean is now available (Settings → Language)
+
+<!-- ko -->
+- 한국어를 지원합니다 (설정 → 언어)
 
 ## v0.1.6
 
