@@ -6,6 +6,7 @@
 
 mod api;
 mod i18n;
+mod update;
 mod background;
 mod download;
 mod login;
@@ -101,6 +102,11 @@ enum Msg {
     MyLists(Vec<Playlist>),
     /// A short note at the bottom (an action done, or why not).
     Toast(String),
+    /// A newer release (or none), from the update check.
+    Update(Option<update::Release>),
+    /// The update is started: quit so it can take over.
+    UpdateGo,
+    UpdateFailed(String),
     Station(Vec<Track>),
     /// Play these, from this one.
     PlayList(Vec<Track>, usize),
@@ -239,6 +245,10 @@ struct App {
     theme: usize,
     lang: i18n::Lang,
     settings_open: bool,
+    update: Option<update::Release>,
+    update_open: bool,
+    updating: bool,
+    update_checked: Option<Instant>,
     /// The signed-in account.
     me: Option<User>,
     /// The sign-in window is open (or the saved sign-in is being checked).
@@ -416,6 +426,10 @@ impl App {
             theme: prefs_get("theme").and_then(|v| ["system", "light", "dark"].iter().position(|x| *x == v)).unwrap_or(0),
             lang: i18n::Lang::from_code(&prefs_get("lang").unwrap_or_default()),
             settings_open: false,
+            update: None,
+            update_open: false,
+            updating: false,
+            update_checked: None,
             notes_open: false,
             menu: None,
             menu_lists: false,
@@ -1053,6 +1067,12 @@ impl App {
                     self.reposted = rp.into_iter().collect();
                 }
                 Msg::MyLists(v) => self.my_lists = Some(v),
+                Msg::Update(r) => self.update = r,
+                Msg::UpdateGo => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Msg::UpdateFailed(e) => {
+                    self.updating = false;
+                    self.toast = Some((tlf(tl("アップデートできませんでした: {}"), &[&e]), Instant::now()));
+                }
                 Msg::Toast(t) => {
                     // A download done: the Downloads tab, if it's up, shows it at once.
                     if t.starts_with(tl("ダウンロードしました")) {
@@ -1337,6 +1357,26 @@ impl App {
             }
             if resp.clicked() {
                 self.settings_open = true;
+            }
+            y += 42.0;
+        }
+        // A newer version: a highlighted entry until it's installed.
+        if let Some(r) = &self.update {
+            let r_rect = Rect::from_min_size(pos2(rect.left() + 10.0, y), vec2(rect.width() - 20.0, 38.0));
+            let label = tlf(tl("アップデート v{}"), &[&r.version]);
+            let resp = ui.interact(r_rect, ui.scope_id().with("nav-update"), Sense::click());
+            let resp = if self.side_rail { resp.on_hover_text(label.clone()) } else { resp };
+            p.rect_filled(r_rect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(255, 85, 0, if resp.hovered() { 60 } else { 38 }));
+            let c = pos2(r_rect.left() + 22.0, r_rect.center().y);
+            p.circle_filled(c, 8.0, ORANGE);
+            p.line_segment([c + vec2(0.0, -4.0), c + vec2(0.0, 3.5)], Stroke::new(1.8, Color32::WHITE));
+            p.line(vec![c + vec2(-3.5, 0.5), c + vec2(0.0, 4.0), c + vec2(3.5, 0.5)], Stroke::new(1.8, Color32::WHITE));
+            emoji::text(&pt, pos2(r_rect.left() + 46.0, r_rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.5), text());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.update_open = true;
             }
             y += 42.0;
         }
@@ -2970,6 +3010,56 @@ impl App {
         if changed {
             self.save_prefs();
             self.apply_appearance(ctx);
+        }
+    }
+
+fn update_dialog(&mut self, ctx: &egui::Context) {
+        if !self.update_open {
+            return;
+        }
+        let Some(r) = self.update.clone() else { return };
+        let modal = egui::Modal::new(egui::Id::new("update-dialog"))
+            .backdrop_color(Color32::from_black_alpha(150))
+            .frame(egui::Frame::NONE.fill(menu_fill()).corner_radius(CornerRadius::same(18)).inner_margin(egui::Margin::same(24)).stroke(Stroke::new(1.0, ink(16))));
+        let resp = modal.show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new(tlf(tl("SoundPuff v{} があります"), &[&r.version])).font(bold(20.0)).color(text()));
+            ui.add_space(4.0);
+            ui.label(RichText::new(tlf(tl("今のバージョン: v{}"), &[&update::current()])).size(13.0).color(dim()));
+            if !r.notes.trim().is_empty() {
+                ui.add_space(14.0);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    ui.label(RichText::new(r.notes.trim()).size(13.5).color(text()));
+                });
+            }
+            ui.add_space(20.0);
+            ui.horizontal(|ui| {
+                if self.updating {
+                    let (sr, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                    spinner(ui.painter(), sr.center(), ui.input(|i| i.time) as f32);
+                    ui.label(RichText::new(tl("ダウンロードしています…")).color(dim()));
+                    ui.ctx().request_repaint();
+                } else {
+                    if pill_button(ui, tl("再起動して更新"), true).clicked() {
+                        self.updating = true;
+                        let (http, tx, ctx) = (self.api.http.clone(), self.tx.clone(), ui.ctx().clone());
+                        std::thread::spawn(move || {
+                            let _ = tx.send(match update::install(&http, &r) {
+                                Ok(()) => Msg::UpdateGo,
+                                Err(e) => Msg::UpdateFailed(e.to_string()),
+                            });
+                            ctx.request_repaint();
+                        });
+                    }
+                    ui.add_space(8.0);
+                    if pill_button(ui, tl("あとで"), false).clicked() {
+                        self.update_open = false;
+                    }
+                }
+            });
+        });
+        if resp.should_close() && !self.updating {
+            self.update_open = false;
         }
     }
 
@@ -4891,6 +4981,17 @@ impl eframe::App for App {
     /// Runs before every frame, and alone while the window is minimized or hidden (eframe then
     /// draws nothing): messages and the move to the next song happen here so they keep going.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // A newer release: looked for at startup and every six hours.
+        if self.update_checked.is_none_or(|t| t.elapsed().as_secs() > 6 * 3600) {
+            self.update_checked = Some(Instant::now());
+            let (http, tx, ctx) = (self.api.http.clone(), self.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                if let Ok(r) = update::check(&http) {
+                    let _ = tx.send(Msg::Update(r));
+                    ctx.request_repaint();
+                }
+            });
+        }
         // Last session's song, once, at startup (not with a dev hook that plays something).
         if !self.resume_started {
             self.resume_started = true;
@@ -4987,6 +5088,7 @@ impl eframe::App for App {
         self.background(&ctx);
         self.bg.dialog(&ctx);
         self.settings_dialog(&ctx);
+        self.update_dialog(&ctx);
 
         let fs_np = self.fullscreen && self.np_open;
         if !fs_np { egui::Panel::bottom("player").exact_size(72.0).frame(if self.bg.active() { egui::Frame::NONE.fill(self.bg.panel_fill()) } else { egui::Frame::NONE }).show(ui, |ui| self.player_bar(ui)); }
@@ -5812,6 +5914,7 @@ pub fn cache_root() -> std::path::PathBuf {
 fn main() -> eframe::Result {
     // The sign-in window runs as its own process.
     let args: Vec<String> = std::env::args().collect();
+    update::clean_up();
     if args.get(1).map(String::as_str) == Some("--login") {
         login::run(std::path::PathBuf::from(args.get(2).cloned().unwrap_or_default()));
     }

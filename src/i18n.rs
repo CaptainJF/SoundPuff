@@ -320,6 +320,12 @@ const EN: &[(&str, &str)] = &[
     ("壁紙のファイルが指定されていません", "The wallpaper names no file"),
     ("この Web 壁紙にはプレビューがないため使えません", "This web wallpaper has no preview, so it can't be used"),
     ("ファイル名が不正です", "Invalid file name"),
+    ("アップデートできませんでした: {}", "Couldn't update: {}"),
+    ("アップデート v{}", "Update v{}"),
+    ("SoundPuff v{} があります", "SoundPuff v{} is available"),
+    ("今のバージョン: v{}", "You have v{}"),
+    ("再起動して更新", "Restart and update"),
+    ("あとで", "Later"),
     // Settings
     ("設定", "Settings"),
     ("言語", "Language"),
