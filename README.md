@@ -6,7 +6,6 @@
 
 <p align="center">
   <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><img src="https://img.shields.io/github/v/release/CaptainJF/SoundPuff?color=ff5500&label=release" alt="Release"></a>
-  <a href="https://github.com/CaptainJF/SoundPuff/releases"><img src="https://img.shields.io/github/downloads/CaptainJF/SoundPuff/total?color=ff7a1a" alt="Downloads"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-333" alt="Platform">
   <img src="https://img.shields.io/badge/built%20with-Rust-b7410e?logo=rust" alt="Rust">
 </p>
