@@ -5,6 +5,20 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.9
+
+日本語
+- ログインしていなくても、ライブラリ（ダウンロード）を開けるようにしました
+- Windows 10 でクリックする位置がずれることがある問題に対処しました
+
+English
+- The Library (downloads) is available without signing in
+- Fixed clicks landing in the wrong place on some Windows 10 PCs
+
+한국어
+- 로그인하지 않아도 보관함(다운로드)을 열 수 있습니다
+- 일부 Windows 10에서 클릭 위치가 어긋나는 문제를 고쳤습니다
+
 ## v0.1.8
 
 日本語
