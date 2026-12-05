@@ -5,6 +5,17 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.10
+
+日本語
+- Windows 10 で画面の上に黒い帯が出て、クリックする位置がずれる問題を直しました
+
+English
+- Fixed a black strip at the top on Windows 10 that made clicks land in the wrong place
+
+한국어
+- Windows 10에서 화면 위에 검은 띠가 생겨 클릭 위치가 어긋나는 문제를 고쳤습니다
+
 ## v0.1.9
 
 日本語
