@@ -116,7 +116,8 @@ pub fn install(http: &reqwest::blocking::Client, r: &Release) -> Result<()> {
     let old = exe.with_extension("old.exe");
     let _ = std::fs::remove_file(&old);
     std::fs::rename(&exe, &old)?;
-    if let Err(e) = std::fs::copy(&new, &exe) {
+    // Bytes, not fs::copy: CopyFileEx can fail here with "couldn't encrypt" (os error 6000).
+    if let Err(e) = std::fs::read(&new).and_then(|b| std::fs::write(&exe, b)) {
         let _ = std::fs::rename(&old, &exe);
         return Err(e.into());
     }
@@ -126,8 +127,19 @@ pub fn install(http: &reqwest::blocking::Client, r: &Release) -> Result<()> {
 
 /// What an earlier update left behind (the old exe, downloads).
 pub fn clean_up() {
+    // The old exe is still held for a moment by the copy that's quitting: retry a while.
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_extension("old.exe"));
+        let old = exe.with_extension("old.exe");
+        if old.exists() {
+            std::thread::spawn(move || {
+                for _ in 0..30 {
+                    if std::fs::remove_file(&old).is_ok() || !old.exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            });
+        }
     }
     let _ = std::fs::remove_dir_all(crate::cache_root().join("updates"));
 }

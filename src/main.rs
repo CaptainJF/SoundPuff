@@ -3046,7 +3046,10 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                         std::thread::spawn(move || {
                             let _ = tx.send(match update::install(&http, &r) {
                                 Ok(()) => Msg::UpdateGo,
-                                Err(e) => Msg::UpdateFailed(e.to_string()),
+                                Err(e) => {
+                                    let _ = std::fs::write(cache_root().join("update-error.txt"), format!("{e:?}"));
+                                    Msg::UpdateFailed(e.to_string())
+                                }
                             });
                             ctx.request_repaint();
                         });
