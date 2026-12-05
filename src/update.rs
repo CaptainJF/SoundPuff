@@ -9,13 +9,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-const LATEST: &str = "https://api.github.com/repos/CaptainJF/SoundPuff/releases/latest";
+const LIST: &str = "https://api.github.com/repos/CaptainJF/SoundPuff/releases?per_page=30";
 pub const RELEASES: &str = "https://github.com/CaptainJF/SoundPuff/releases";
 
 #[derive(Clone, Debug)]
 pub struct Release {
     pub version: String,
-    pub notes: String,
+    /// Each newer version's release notes, newest first: (version, text).
+    pub notes: Vec<(String, String)>,
     setup: Option<String>,
     zip: Option<String>,
     mac: Option<String>,
@@ -32,19 +33,22 @@ pub fn newer(a: &str, b: &str) -> bool {
     parse(a) > parse(b)
 }
 
-/// The latest release, if it's newer than this build.
+/// The latest release, if it's newer than this build, with the notes of every version
+/// between (drafts and pre-releases left out).
 pub fn check(http: &reqwest::blocking::Client) -> Result<Option<Release>> {
-    let j: serde_json::Value = http.get(LATEST).header("User-Agent", "SoundPuff-updater").header("Accept", "application/vnd.github+json").send()?.error_for_status()?.json()?;
-    let version = j["tag_name"].as_str().context("no tag")?.trim_start_matches('v').to_string();
-    if !newer(&version, current()) {
-        return Ok(None);
-    }
+    let list: serde_json::Value = http.get(LIST).header("User-Agent", "SoundPuff-updater").header("Accept", "application/vnd.github+json").send()?.error_for_status()?.json()?;
+    let tag = |j: &serde_json::Value| j["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+    let mut newer_ones: Vec<&serde_json::Value> = list.as_array().context("no releases")?.iter().filter(|j| !j["draft"].as_bool().unwrap_or(false) && !j["prerelease"].as_bool().unwrap_or(false) && newer(&tag(j), current())).collect();
+    newer_ones.sort_by(|a, b| if newer(&tag(a), &tag(b)) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater });
+    let Some(&j) = newer_ones.first() else { return Ok(None) };
+    let version = tag(j);
+    let notes = newer_ones.iter().map(|j| (tag(j), j["body"].as_str().unwrap_or("").to_string())).collect();
     let asset = |pred: &dyn Fn(&str) -> bool| {
         j["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| pred(n)))).and_then(|x| x["browser_download_url"].as_str()).map(String::from)
     };
     Ok(Some(Release {
         version,
-        notes: j["body"].as_str().unwrap_or("").to_string(),
+        notes,
         setup: asset(&|n| n.starts_with("SoundPuff-setup-") && n.ends_with(".exe")),
         zip: asset(&|n| n == "SoundPuff.zip"),
         mac: asset(&|n| n == "SoundPuff-macos.zip"),
@@ -199,4 +203,50 @@ mod tests {
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
     }
+}
+
+/// The points of one release's notes in the language shown: the `- ` lines under
+/// `<!-- ja -->` or `<!-- en -->` (all of them if the notes aren't split by language).
+pub fn points(notes: &str, english: bool) -> Vec<String> {
+    let want = if english { "<!-- en -->" } else { "<!-- ja -->" };
+    let split = notes.lines().any(|l| l.trim() == "<!-- ja -->" || l.trim() == "<!-- en -->");
+    let mut on = !split;
+    let mut out = Vec::new();
+    for l in notes.lines() {
+        let t = l.trim();
+        if t.starts_with("<!--") && t.ends_with("-->") && split {
+            on = t == want;
+        } else if on && let Some(p) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            out.push(p.trim().to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod notes_tests {
+    use super::*;
+
+    #[test]
+    fn points_by_language() {
+        let n = "<!-- ja -->
+- 日本語の点
+- 二つ目
+
+<!-- en -->
+- An English point
+
+**Full Changelog**: https://x";
+        assert_eq!(points(n, false), vec!["日本語の点", "二つ目"]);
+        assert_eq!(points(n, true), vec!["An English point"]);
+    }
+
+    #[test]
+    fn points_unsplit_and_empty() {
+        assert_eq!(points("- one
+* two
+text", false), vec!["one", "two"]);
+        assert!(points("**Full Changelog**: https://x", true).is_empty());
+    }
+
 }

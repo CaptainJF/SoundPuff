@@ -325,6 +325,8 @@ const EN: &[(&str, &str)] = &[
     ("SoundPuff v{} があります", "SoundPuff v{} is available"),
     ("今のバージョン: v{}", "You have v{}"),
     ("再起動して更新", "Restart and update"),
+    ("v{} の新しいところ", "What's new in v{}"),
+    ("GitHub で詳しく見る ↗", "More on GitHub ↗"),
     ("あとで", "Later"),
     // Settings
     ("設定", "Settings"),

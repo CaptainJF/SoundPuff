@@ -1073,7 +1073,18 @@ impl App {
                     self.reposted = rp.into_iter().collect();
                 }
                 Msg::MyLists(v) => self.my_lists = Some(v),
-                Msg::Update(r) => self.update = r,
+                Msg::Update(mut r) => {
+                    // Dev hook: SC_UPDATE_DEMO=<CHANGELOG.md> shows its sections as the notes, dialog open.
+                    if let (Some(r), Some(path)) = (r.as_mut(), std::env::var_os("SC_UPDATE_DEMO")) {
+                        let log = std::fs::read_to_string(path).unwrap_or_default();
+                        r.notes = log.split("\n## v").skip(1).map(|sec| {
+                            let (v, body) = sec.split_once('\n').unwrap_or((sec, ""));
+                            (v.trim().to_string(), body.to_string())
+                        }).collect();
+                        self.update_open = true;
+                    }
+                    self.update = r;
+                }
                 Msg::UpdateGo => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Msg::UpdateFailed(e) => {
                     self.updating = false;
@@ -3018,6 +3029,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             return;
         }
         let Some(r) = self.update.clone() else { return };
+        let version = r.version.clone();
         let modal = egui::Modal::new(egui::Id::unique("update-dialog"))
             .backdrop_color(Color32::from_black_alpha(150))
             .frame(egui::Frame::NONE.fill(menu_fill()).corner_radius(CornerRadius::same(18)).inner_margin(egui::Margin::same(24)).stroke(Stroke::new(1.0, ink(16))));
@@ -3026,10 +3038,29 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             ui.label(RichText::new(tlf(tl("SoundPuff v{} があります"), &[&r.version])).font(bold(20.0)).color(text()));
             ui.add_space(4.0);
             ui.label(RichText::new(tlf(tl("今のバージョン: v{}"), &[&update::current()])).size(13.0).color(dim()));
-            if !r.notes.trim().is_empty() {
-                ui.add_space(14.0);
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    ui.label(RichText::new(r.notes.trim()).size(13.5).color(text()));
+            // What's new: each version's points, newest first.
+            let en = crate::i18n::english();
+            let groups: Vec<(String, Vec<String>)> = r.notes.iter().map(|(v, n)| (v.clone(), update::points(n, en))).filter(|(_, p)| !p.is_empty()).collect();
+            if !groups.is_empty() {
+                ui.add_space(16.0);
+                egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for (i, (v, pts)) in groups.iter().enumerate() {
+                        if i > 0 {
+                            ui.add_space(12.0);
+                        }
+                        let head = if i == 0 { tlf(tl("v{} の新しいところ"), &[v]) } else { format!("v{v}") };
+                        ui.label(RichText::new(head).font(bold(13.0)).color(ORANGE));
+                        ui.add_space(6.0);
+                        for p in pts {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let (dot, _) = ui.allocate_exact_size(vec2(6.0, 19.0), Sense::hover());
+                                ui.painter().circle_filled(pos2(dot.center().x, dot.top() + 10.0), 3.0, ORANGE);
+                                ui.add(egui::Label::new(RichText::new(p).size(13.5).color(text())).wrap());
+                            });
+                            ui.add_space(4.0);
+                        }
+                    }
                 });
             }
             ui.add_space(20.0);
@@ -3058,6 +3089,15 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     if pill_button(ui, tl("あとで"), false).clicked() {
                         self.update_open = false;
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let l = ui.add(egui::Label::new(RichText::new(tl("GitHub で詳しく見る ↗")).size(12.0).color(dim())).sense(Sense::click()));
+                        if l.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if l.clicked() {
+                            browse(&format!("{}/tag/v{}", update::RELEASES, version));
+                        }
+                    });
                 }
             });
         });

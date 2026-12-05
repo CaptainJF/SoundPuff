@@ -70,7 +70,14 @@ jobs:
         with: { path: out, merge-multiple: true }
       - name: Checksums
         run: cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/checkout@v4
+        with: { path: src }
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="## ${GITHUB_REF_NAME}" '$0==v{on=1;next} /^## /{on=0} on' src/CHANGELOG.md > notes.md
+          cat notes.md
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
+          body_path: notes.md
           generate_release_notes: true
