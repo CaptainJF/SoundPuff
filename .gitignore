@@ -1,0 +1,6 @@
+/target
+*.png
+!assets/*.png
+.env
+token.txt
+/installer/Output

@@ -1,0 +1,36 @@
+[package]
+name = "soundcloud-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Native SoundCloud desktop client (prototype, no login)"
+
+[dependencies]
+anyhow = "1"
+regex = "1"
+serde_json = "1"
+crossbeam-channel = "0.5"
+reqwest = { version = "0.12", default-features = false, features = ["default-tls", "blocking", "json"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["isomp4", "aac"] }
+rodio = { version = "0.22.2", default-features = false, features = ["playback"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard", "wayland", "x11"] }
+egui = "0.37"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+memmap2 = "0.9.12"
+rfd = "0.18.0"
+wry = "0.58.2"
+tao = "0.38.0"
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell","Win32_Globalization"] }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
