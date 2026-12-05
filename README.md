@@ -2,7 +2,7 @@
 
 **English** | [日本語](README.ja.md)
 
-A lightweight native SoundCloud desktop client for Windows, written in Rust (egui).
+A lightweight native SoundCloud desktop client for Windows and macOS, written in Rust (egui).
 Unofficial — not affiliated with SoundCloud.
 
 - Light / dark / match-device theme, Japanese / English UI
@@ -12,8 +12,10 @@ Unofficial — not affiliated with SoundCloud.
 
 ## Install
 
-Download `SoundPuff-setup-<version>.exe` from [Releases](https://github.com/CaptainJF/SoundPuff/releases) and run it.
+**Windows:** download `SoundPuff-setup-<version>.exe` from [Releases](https://github.com/CaptainJF/SoundPuff/releases) and run it.
 For a portable copy, unzip `SoundPuff.zip` and start `SoundPuff.exe`.
+
+**macOS (11+, Apple silicon and Intel):** download `SoundPuff-macos.zip`, unzip it and move `SoundPuff.app` to Applications. The app isn't signed by Apple, so the first time right-click it and choose **Open**.
 
 ## Build
 
