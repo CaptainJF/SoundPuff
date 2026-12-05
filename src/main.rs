@@ -1442,7 +1442,32 @@ impl App {
                 }
                 y += 42.0;
             }
-        } else if a > 0.0 {
+        } else {
+            // Signed out: the library is the downloads alone.
+            emoji::text(&pt, pos2(rect.left() + 20.0, y), egui::Align2::LEFT_TOP, tl("ライブラリ"), bold(11.5), faint());
+            y += 24.0 * (1.0 - t);
+            let r = Rect::from_min_size(pos2(rect.left() + 10.0, y), vec2(rect.width() - 20.0, 38.0));
+            let resp = ui.interact(r, ui.scope_id().with("lib-nav-signed-out"), Sense::click());
+            let resp = if self.side_rail { resp.on_hover_text(tl("ライブラリ")) } else { resp };
+            let active = matches!(self.view, View::Library(_));
+            if active {
+                p.rect_filled(r, CornerRadius::same(8), ink(22));
+            } else if resp.hovered() {
+                p.rect_filled(r, CornerRadius::same(8), ink(10));
+            }
+            let col = if active || resp.hovered() { text() } else { dim() };
+            icon_library(&p, pos2(r.left() + 22.0, r.center().y), col);
+            emoji::text(&pt, pos2(r.left() + 46.0, r.center().y), egui::Align2::LEFT_CENTER, tl("ライブラリ"), FontId::proportional(14.5), col);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                let ctx = ui.ctx().clone();
+                self.open_library(&ctx, Lib::Downloads);
+            }
+            y += 54.0;
+        }
+        if self.me.is_none() && a > 0.0 {
             // Signed out: what signing in adds, and the button for it.
             emoji::text(&p, pos2(rect.left() + 20.0, y), egui::Align2::LEFT_TOP, tl("ログインすると"), bold(13.0), text());
             emoji::text(&p, pos2(rect.left() + 20.0, y + 22.0), egui::Align2::LEFT_TOP, tl("フィード・いいね・プレイリストが"), FontId::proportional(12.0), dim());
@@ -2328,7 +2353,8 @@ impl App {
             // Tabs, the active one underlined in orange.
             let mut x = h.left() + PAD;
             let ty = h.top() + 72.0;
-            for (k, (t, label)) in LIB_TABS.iter().enumerate() {
+            let signed_in = self.me.is_some();
+            for (k, (t, label)) in LIB_TABS.iter().enumerate().filter(|(_, (t, _))| signed_in || *t == Lib::Downloads) {
                 let label = &tl(label);
                 let font = FontId::proportional(14.5);
                 let w = p.layout_no_wrap(label.to_string(), font.clone(), text()).size().x;
@@ -5145,6 +5171,7 @@ impl eframe::App for App {
             }
         }
         let ctx = ui.ctx().clone();
+        resync_client_size(self.hwnd, &ctx);
         self.apply_appearance(&ctx);
         self.screenshot(&ctx);
         if ctx.input(|i| i.key_pressed(egui::Key::Space)) && !ctx.egui_wants_keyboard_input() {
@@ -6152,6 +6179,51 @@ fn keep_maximized_short(hwnd: isize) {
 
 #[cfg(not(windows))]
 fn keep_maximized_short(_hwnd: isize) {}
+
+/// On some Windows 10 setups the drawing area ends up a different size from what egui was
+/// told (the frame changes after the window is made), so the drawing sits lower than the
+/// pointer and clicks land a row off. When the two disagree, the window is nudged a pixel
+/// and back, which makes Windows report its real size again.
+#[cfg(windows)]
+fn resync_client_size(hwnd: isize, ctx: &egui::Context) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if hwnd == 0 {
+        return;
+    }
+    let h = hwnd as windows_sys::Win32::Foundation::HWND;
+    let mut c: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetClientRect(h, &mut c) } == 0 || unsafe { IsIconic(h) } != 0 {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let r = ctx.content_rect();
+    let (w, hh) = ((c.right - c.left) as f32, (c.bottom - c.top) as f32);
+    if w < 1.0 || hh < 1.0 || ((r.width() * ppp - w).abs() <= 2.0 && (r.height() * ppp - hh).abs() <= 2.0) {
+        return;
+    }
+    // A few tries at most, so a mismatch that won't go away can't keep the window jumping.
+    static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 6 {
+        return;
+    }
+    let mut wr: RECT = unsafe { std::mem::zeroed() };
+    unsafe {
+        GetWindowRect(h, &mut wr);
+        let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
+        let f = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        if IsZoomed(h) == 0 {
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, ww, wh + 1, f);
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, ww, wh, f);
+        } else {
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, f | SWP_NOSIZE);
+        }
+    }
+    ctx.request_repaint();
+}
+
+#[cfg(not(windows))]
+fn resync_client_size(_hwnd: isize, _ctx: &egui::Context) {}
 
 #[cfg(not(windows))]
 fn win_fullscreen(_hwnd: isize, _on: bool) -> bool {
