@@ -2391,7 +2391,7 @@ impl App {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if resp.clicked() {
-                            let _ = std::process::Command::new("explorer").arg(download::folder()).spawn();
+                            browse(download::folder());
                         }
                     }
                     for (i, e) in list.iter().enumerate() {
@@ -2424,13 +2424,7 @@ impl App {
                         }
                         glyph_icon(&p, fc, "open", if fr.hovered() { text() } else { dim() });
                         if fr.clicked() {
-                            // As is: Explorer won't take "/select,…" in quotes (which a path with spaces would get).
-                            let mut cmd = std::process::Command::new("explorer");
-                            {
-                                use std::os::windows::process::CommandExt;
-                                cmd.raw_arg(format!("/select,\"{}\"", e.path.display().to_string().replace('/', "\\")));
-                            }
-                            let _ = cmd.spawn();
+                            reveal(&e.path);
                         } else if resp.clicked() {
                             play_dl = Some(i);
                         }
@@ -2471,7 +2465,7 @@ impl App {
         // A download plays from SoundCloud, with the others after it.
         // A file with no song behind it (found in the folder) opens in the system's player.
         if let Some(e) = play_dl.and_then(|i| self.downloads.get(i)).filter(|e| e.id == 0) {
-            let _ = std::process::Command::new("explorer").arg(&e.path).spawn();
+            browse(&e.path);
             play_dl = None;
         }
         if let Some(i) = play_dl {
@@ -2970,7 +2964,7 @@ impl App {
         if !self.settings_open {
             return;
         }
-        let modal = egui::Modal::new(egui::Id::new("settings-dialog"))
+        let modal = egui::Modal::new(egui::Id::unique("settings-dialog"))
             .backdrop_color(Color32::from_black_alpha(150))
             .frame(egui::Frame::NONE.fill(menu_fill()).corner_radius(CornerRadius::same(18)).inner_margin(egui::Margin::same(24)).stroke(Stroke::new(1.0, ink(16))));
         let mut changed = false;
@@ -3018,7 +3012,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             return;
         }
         let Some(r) = self.update.clone() else { return };
-        let modal = egui::Modal::new(egui::Id::new("update-dialog"))
+        let modal = egui::Modal::new(egui::Id::unique("update-dialog"))
             .backdrop_color(Color32::from_black_alpha(150))
             .frame(egui::Frame::NONE.fill(menu_fill()).corner_radius(CornerRadius::same(18)).inner_margin(egui::Margin::same(24)).stroke(Stroke::new(1.0, ink(16))));
         let resp = modal.show(ctx, |ui| {
@@ -3089,9 +3083,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         if url.is_empty() {
             return;
         }
-        let mut cmd = std::process::Command::new("explorer");
-        cmd.arg(url);
-        let _ = cmd.spawn();
+        browse(url);
         self.toast = Some((tlf(tl("ブラウザで曲のページを開きました。そこで{}してください"), &[&what]), Instant::now()));
     }
 
@@ -5863,7 +5855,7 @@ fn font_file(path: &str) -> Option<egui::FontData> {
 
 fn setup_style(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let candidates = ["C:/Windows/Fonts/NotoSansJP-Regular.ttf", "C:/Windows/Fonts/YuGothM.ttc","C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/msgothic.ttc", "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"];
+    let candidates = ["C:/Windows/Fonts/NotoSansJP-Regular.ttf", "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc", "C:/Windows/Fonts/YuGothM.ttc","C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/msgothic.ttc", "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"];
     // The Japanese font first, for Latin too: text mixing two fonts sits on two baselines
     // (brackets floating above the words in "「lofi」").
     if let Some(bytes) = candidates.iter().find_map(|p| font_file(p)) {
@@ -5873,7 +5865,7 @@ fn setup_style(ctx: &egui::Context) {
         }
     }
     // Fallbacks for what the Japanese font lacks: Vietnamese, Hangul, Simplified Chinese, symbols, emoji (monochrome).
-    for (name, path) in [("latin", "C:/Windows/Fonts/segoeui.ttf"), ("ko", "C:/Windows/Fonts/malgun.ttf"), ("sc", "C:/Windows/Fonts/msyh.ttc"), ("sym", "C:/Windows/Fonts/seguisym.ttf")] {
+    for (name, path) in [("latin", "C:/Windows/Fonts/segoeui.ttf"), ("ko", "C:/Windows/Fonts/malgun.ttf"), ("sc", "C:/Windows/Fonts/msyh.ttc"), ("sym", "C:/Windows/Fonts/seguisym.ttf"), ("mac-latin", "/System/Library/Fonts/Helvetica.ttc"), ("mac-ko", "/System/Library/Fonts/AppleSDGothicNeo.ttc"), ("mac-sc", "/System/Library/Fonts/PingFang.ttc"), ("mac-sym", "/System/Library/Fonts/Apple Symbols.ttf")] {
         if let Some(font) = font_file(path) {
             fonts.font_data.insert(name.into(), Arc::new(font));
             for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
@@ -5883,7 +5875,7 @@ fn setup_style(ctx: &egui::Context) {
     }
     // Headings in the bold weight, falling back the same way.
     let mut bold_list = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    if let Some(font) = font_file("C:/Windows/Fonts/NotoSansJP-Bold.ttf") {
+    if let Some(font) = font_file("C:/Windows/Fonts/NotoSansJP-Bold.ttf").or_else(|| font_file("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc")) {
         fonts.font_data.insert("jp-bold".into(), Arc::new(font));
         bold_list.insert(0, "jp-bold".into());
     }
@@ -5910,8 +5902,7 @@ fn set_visuals(ctx: &egui::Context) {
 
 /// Where things are kept between runs: the client_id, artwork, emoji.
 pub fn cache_root() -> std::path::PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("soundcloud-rs")
+    data_base().join("soundcloud-rs")
 }
 
 fn main() -> eframe::Result {
@@ -6018,9 +6009,39 @@ fn win_fullscreen(_hwnd: isize, _on: bool) -> bool {
     false
 }
 
-/// Opens `url` in the default browser.
-fn browse(url: &str) {
+/// Where per-user app data goes: %LOCALAPPDATA% on Windows, Application Support on a Mac.
+pub fn data_base() -> std::path::PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library/Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")));
+    base.unwrap_or_else(std::env::temp_dir)
+}
+
+/// Opens `url` (or a file or folder) with the system: the default browser for a link.
+fn browse(url: impl AsRef<std::ffi::OsStr>) {
+    #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+/// Shows `path` selected in Explorer / Finder.
+fn reveal(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // As is: Explorer won't take "/select,…" in quotes (which a path with spaces would get).
+        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display().to_string().replace('/', "\\"))).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    browse(path.parent().unwrap_or(path));
 }
 
 /// A small gear: the settings icon.

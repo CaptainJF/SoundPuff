@@ -42,8 +42,7 @@ pub fn load(http: reqwest::blocking::Client) {
 }
 
 fn cache_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("soundcloud-rs").join("emoji")
+    crate::cache_root().join("emoji")
 }
 
 /// The image for one emoji, fetching it (disk cache, then the CDN) the first time.

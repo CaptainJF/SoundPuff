@@ -21,18 +21,30 @@ fn runs(p: &Path, arg: &str) -> bool {
     hidden(Command::new(p).arg(arg).stdout(Stdio::null()).stderr(Stdio::null())).status().is_ok_and(|s| s.success())
 }
 
+#[cfg(windows)]
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+#[cfg(target_os = "macos")]
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos";
+#[cfg(not(any(windows, target_os = "macos")))]
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
+
 /// yt-dlp: on PATH, else ours (downloaded if it isn't there yet).
 fn ytdlp(http: &reqwest::blocking::Client) -> Result<PathBuf> {
     let plain = PathBuf::from("yt-dlp");
     if runs(&plain, "--version") {
         return Ok(plain);
     }
-    let ours = crate::cache_root().join("yt-dlp.exe");
+    let ours = crate::cache_root().join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX));
     if !ours.exists() {
-        let bytes = http.get("https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe").send()?.error_for_status()?.bytes()?;
+        let bytes = http.get(YTDLP_URL).send()?.error_for_status()?.bytes()?;
         std::fs::create_dir_all(crate::cache_root())?;
         let tmp = ours.with_extension("part");
         std::fs::write(&tmp, &bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        }
         std::fs::rename(&tmp, &ours)?;
     }
     Ok(ours)
@@ -40,7 +52,7 @@ fn ytdlp(http: &reqwest::blocking::Client) -> Result<PathBuf> {
 
 /// Where songs are saved: Music\soundcloud-rs (as ytm-rs keeps Music\ytm-rs), made if missing.
 pub fn folder() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let dir = home.join("Music").join("soundcloud-rs");
     let _ = std::fs::create_dir_all(&dir);
     dir

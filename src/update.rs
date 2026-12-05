@@ -18,6 +18,7 @@ pub struct Release {
     pub notes: String,
     setup: Option<String>,
     zip: Option<String>,
+    mac: Option<String>,
     sums: Option<String>,
 }
 
@@ -46,6 +47,7 @@ pub fn check(http: &reqwest::blocking::Client) -> Result<Option<Release>> {
         notes: j["body"].as_str().unwrap_or("").to_string(),
         setup: asset(&|n| n.starts_with("SoundPuff-setup-") && n.ends_with(".exe")),
         zip: asset(&|n| n == "SoundPuff.zip"),
+        mac: asset(&|n| n == "SoundPuff-macos.zip"),
         sums: asset(&|n| n == "SHA256SUMS.txt"),
     }))
 }
@@ -84,7 +86,43 @@ fn dir() -> PathBuf {
     d
 }
 
+/// The .app this runs from (…/SoundPuff.app/Contents/MacOS/soundpuff).
+#[cfg(target_os = "macos")]
+fn bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let app = exe.ancestors().nth(3)?.to_path_buf();
+    (app.extension().is_some_and(|e| e == "app")).then_some(app)
+}
+
+/// On a Mac: the new .app unpacked beside this one, this one moved aside, the new one opened.
+#[cfg(target_os = "macos")]
+pub fn install(http: &reqwest::blocking::Client, r: &Release) -> Result<()> {
+    let app = bundle().context("SoundPuff.app の中から起動していません")?;
+    let url = r.mac.as_deref().context("Mac 版がありません")?;
+    let file = dir().join("SoundPuff-macos.zip");
+    download(http, url, &file)?;
+    verify(http, r, &file)?;
+    let parent = app.parent().context("no folder")?;
+    let staging = parent.join(".SoundPuff-update");
+    let _ = std::fs::remove_dir_all(&staging);
+    if !std::process::Command::new("ditto").args(["-x", "-k"]).arg(&file).arg(&staging).status()?.success() {
+        bail!("zip を展開できませんでした");
+    }
+    let new = staging.join("SoundPuff.app");
+    let old = parent.join("SoundPuff.old.app");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(&app, &old)?;
+    if let Err(e) = std::fs::rename(&new, &app) {
+        let _ = std::fs::rename(&old, &app);
+        return Err(e.into());
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    std::process::Command::new("open").arg("-n").arg(&app).spawn()?;
+    Ok(())
+}
+
 /// Downloads, checks and starts the update. On Ok the app should quit right away.
+#[cfg(not(target_os = "macos"))]
 pub fn install(http: &reqwest::blocking::Client, r: &Release) -> Result<()> {
     if installed() {
         let url = r.setup.as_deref().context("インストーラーがありません")?;
@@ -127,6 +165,13 @@ pub fn install(http: &reqwest::blocking::Client, r: &Release) -> Result<()> {
 
 /// What an earlier update left behind (the old exe, downloads).
 pub fn clean_up() {
+    #[cfg(target_os = "macos")]
+    if let Some(old) = bundle().and_then(|a| a.parent().map(|p| p.join("SoundPuff.old.app"))) {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let _ = std::fs::remove_dir_all(old);
+        });
+    }
     // The old exe is still held for a moment by the copy that's quitting: retry a while.
     if let Ok(exe) = std::env::current_exe() {
         let old = exe.with_extension("old.exe");

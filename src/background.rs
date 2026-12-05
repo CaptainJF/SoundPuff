@@ -976,7 +976,7 @@ fn tool(name: &str) -> PathBuf {
     if ok(&plain) {
         return plain;
     }
-    let bundled = crate::cache_root().join("ffmpeg").join(format!("{name}.exe"));
+    let bundled = crate::cache_root().join("ffmpeg").join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if bundled.exists() { bundled } else { plain }
 }
 
