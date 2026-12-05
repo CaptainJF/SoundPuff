@@ -191,6 +191,8 @@ pub struct Api {
     client_id: Mutex<Option<String>>,
     /// The signed-in account's token.
     token: Mutex<Option<String>>,
+    /// Held while a refused token is being renewed, so only one thread does it.
+    renewing: Mutex<()>,
     /// The library's lists, kept a few minutes: its tabs and overview share one fetch.
     lib_cache: Mutex<Option<(std::time::Instant, (Vec<Card>, Vec<Card>, Vec<Card>))>>,
 }
@@ -198,7 +200,7 @@ pub struct Api {
 impl Api {
     pub fn new() -> Result<Self> {
         let http = Client::builder().user_agent(UA).timeout(Duration::from_secs(30)).build()?;
-        Ok(Self { http, client_id: Mutex::new(None), token: Mutex::new(None), lib_cache: Mutex::new(None) })
+        Ok(Self { http, client_id: Mutex::new(None), token: Mutex::new(None), renewing: Mutex::new(()), lib_cache: Mutex::new(None) })
     }
 
     fn fetch_client_id(&self) -> Result<String> {
@@ -294,6 +296,48 @@ impl Api {
         })
     }
 
+    /// One GET with what's set now, no retries.
+    fn get_once(&self, url: &str) -> Result<Value> {
+        let cid = self.client_id()?;
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let mut req = self.http.get(format!("{url}{sep}client_id={cid}"));
+        if let Some(t) = self.token.lock().unwrap().clone() {
+            req = req.header("Authorization", format!("OAuth {t}"));
+        }
+        let resp = req.send()?;
+        if !resp.status().is_success() {
+            bail!("HTTP {}", resp.status());
+        }
+        Ok(resp.json()?)
+    }
+
+    /// Whether the account takes this token.
+    fn works(&self, token: &str) -> bool {
+        let Ok(cid) = self.client_id() else { return false };
+        self.http.get(format!("{API}/me?client_id={cid}")).header("Authorization", format!("OAuth {token}")).send().is_ok_and(|r| r.status().is_success())
+    }
+
+    /// The token `old` was refused (they last a few hours): a fresh one from the sign-in's
+    /// own browser profile, kept and saved. False if there's none (signed out for real).
+    pub fn renew(&self, old: &str) -> bool {
+        let _one = self.renewing.lock().unwrap();
+        // Another thread may have renewed it while this one waited.
+        if self.token.lock().unwrap().as_deref().is_some_and(|t| t != old) {
+            return true;
+        }
+        let mut bad = old.to_string();
+        for _ in 0..3 {
+            let Some(t) = crate::login::refresh(&bad) else { return false };
+            if self.works(&t) {
+                let _ = std::fs::write(crate::login::token_path(), &t);
+                *self.token.lock().unwrap() = Some(t);
+                return true;
+            }
+            bad = t;
+        }
+        false
+    }
+
     pub fn get(&self, url: &str) -> Result<Value> {
         for attempt in 0..2 {
             let cid = self.client_id()?;
@@ -304,6 +348,10 @@ impl Api {
             }
             let resp = req.send()?;
             let status = resp.status();
+            let sent = self.token.lock().unwrap().clone();
+            if status.as_u16() == 401 && attempt == 1 && sent.as_deref().is_some_and(|t| self.renew(t)) {
+                return self.get_once(url);
+            }
             if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 {
                 // Refused: the saved one is stale. Read a new one off the site.
                 *self.client_id.lock().unwrap() = None;
@@ -320,6 +368,11 @@ impl Api {
 
     /// A PUT or DELETE (likes, reposts, a playlist's tracks), signed in.
     fn send(&self, method: reqwest::Method, url: &str, body: Option<Value>) -> Result<()> {
+        self.send_inner(method, url, body, true)
+    }
+
+    fn send_inner(&self, method: reqwest::Method, url: &str, body: Option<Value>, retry: bool) -> Result<()> {
+        let (method2, body2) = (method.clone(), body.clone());
         let cid = self.client_id()?;
         let token = self.token.lock().unwrap().clone().context(tl("ログインが必要です"))?;
         let sep = if url.contains('?') { '&' } else { '?' };
@@ -328,6 +381,9 @@ impl Api {
             req = req.json(&b);
         }
         let status = req.send()?.status();
+        if status.as_u16() == 401 && retry && self.renew(&token) {
+            return self.send_inner(method2, url, body2, false);
+        }
         if !status.is_success() {
             bail!("HTTP {status}");
         }

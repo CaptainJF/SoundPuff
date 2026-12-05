@@ -5958,7 +5958,10 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     update::clean_up();
     if args.get(1).map(String::as_str) == Some("--login") {
-        login::run(std::path::PathBuf::from(args.get(2).cloned().unwrap_or_default()));
+        login::run(std::path::PathBuf::from(args.get(2).cloned().unwrap_or_default()), None);
+    }
+    if args.get(1).map(String::as_str) == Some("--refresh") {
+        login::run(std::path::PathBuf::from(args.get(2).cloned().unwrap_or_default()), Some(args.get(3).cloned().unwrap_or_default()));
     }
     let mut viewport = egui::ViewportBuilder::default().with_title("SoundPuff").with_decorations(false).with_inner_size([1280.0, 800.0]).with_min_inner_size([820.0, 520.0]);
     if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
