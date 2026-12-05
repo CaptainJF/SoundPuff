@@ -206,18 +206,25 @@ mod tests {
 }
 
 /// The points of one release's notes in language `lang` ("ja", "en", "ko"): the `- `
-/// lines under `<!-- ja -->`, `<!-- en -->` or `<!-- ko -->`; English if there's no section
-/// in that language, and all of them if the notes aren't split by language.
+/// lines under the line `日本語`, `English` or `한국어` (or `<!-- ja -->` and so on, as
+/// v0.1.6 had); English if there's no section in that language, and all of them if the
+/// notes aren't split by language.
 pub fn points(notes: &str, lang: &str) -> Vec<String> {
-    let has = |code: &str| notes.lines().any(|l| l.trim() == format!("<!-- {code} -->"));
-    let split = ["ja", "en", "ko"].iter().any(|c| has(c));
-    let want = format!("<!-- {} -->", if has(lang) { lang } else { "en" });
+    let section = |t: &str| match t {
+        "日本語" | "<!-- ja -->" => Some("ja"),
+        "English" | "<!-- en -->" => Some("en"),
+        "한국어" | "<!-- ko -->" => Some("ko"),
+        _ => None,
+    };
+    let has = |code: &str| notes.lines().any(|l| section(l.trim()) == Some(code));
+    let split = notes.lines().any(|l| section(l.trim()).is_some());
+    let want = if has(lang) { lang } else { "en" };
     let mut on = !split;
     let mut out = Vec::new();
     for l in notes.lines() {
         let t = l.trim();
-        if t.starts_with("<!--") && t.ends_with("-->") && split {
-            on = t == want;
+        if let Some(code) = section(t) {
+            on = code == want;
         } else if on && let Some(p) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
             out.push(p.trim().to_string());
         }
@@ -238,6 +245,17 @@ mod notes_tests {
         assert_eq!(points(n, "ko"), vec!["An English point"]);
         let k = format!("{n}\n<!-- ko -->\n- 한국어");
         assert_eq!(points(&k, "ko"), vec!["한국어"]);
+        let plain = "日本語
+- 点
+
+English
+- Point
+
+한국어
+- 점";
+        assert_eq!(points(plain, "ja"), vec!["点"]);
+        assert_eq!(points(plain, "en"), vec!["Point"]);
+        assert_eq!(points(plain, "ko"), vec!["점"]);
     }
 
     #[test]

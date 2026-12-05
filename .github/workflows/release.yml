@@ -80,4 +80,3 @@ jobs:
         with:
           files: out/*
           body_path: notes.md
-          generate_release_notes: true
