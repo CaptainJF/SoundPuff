@@ -14,6 +14,7 @@ symphonia = { version = "0.5.5", default-features = false, features = ["isomp4",
 rodio = { version = "0.22.2", default-features = false, features = ["playback"] }
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard", "wayland", "x11"] }
 egui = "0.37"
+souvlaki = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 memmap2 = "0.9.12"
 rfd = "0.18.0"

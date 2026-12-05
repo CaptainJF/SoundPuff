@@ -7,6 +7,7 @@
 mod api;
 mod i18n;
 mod update;
+mod media;
 mod background;
 mod download;
 mod login;
@@ -281,6 +282,9 @@ struct App {
     fullscreen: bool,
     /// The window's place before full screen, to go back to; the native window, to find its monitor.
     hwnd: isize,
+    /// The media keys and the OS's media overlay (made once the window is there).
+    media: Option<media::Media>,
+    media_tried: bool,
     /// The sidebar folded to a rail of icons (ytm-rs's ☰), kept for the next launch.
     side_rail: bool,
     /// The open profile's followers or followings (its tabs).
@@ -447,6 +451,8 @@ impl App {
             np_notch_w: 0.0,
             fullscreen: std::env::var("SC_FULLSCREEN").is_ok(),
             hwnd: 0,
+            media: None,
+            media_tried: false,
             seek_on_start: None,
             bell_out: false,
             sugg_sel: None,
@@ -5028,6 +5034,48 @@ impl eframe::App for App {
         self.screenshot(&ctx);
         if ctx.input(|i| i.key_pressed(egui::Key::Space)) && !ctx.egui_wants_keyboard_input() {
             self.toggle_pause();
+        }
+        // ← / →: 5 s back or on (held, they repeat), not while typing or with modifiers.
+        if !ctx.egui_wants_keyboard_input() {
+            let step: f64 = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        egui::Event::Key { key: egui::Key::ArrowLeft, pressed: true, modifiers, .. } if modifiers.is_none() => -5.0,
+                        egui::Event::Key { key: egui::Key::ArrowRight, pressed: true, modifiers, .. } if modifiers.is_none() => 5.0,
+                        _ => 0.0,
+                    })
+                    .sum()
+            });
+            if step != 0.0 {
+                let total = self.current.and_then(|i| self.queue.get(i)).map_or(0.0, |t| t.duration_ms as f64 / 1000.0);
+                if let Some(s) = &self.song {
+                    s.seek((s.position() + step).clamp(0.0, (total - 1.0).max(0.0)));
+                }
+            }
+        }
+        // The keyboard's media keys.
+        if !self.media_tried && (self.hwnd != 0 || !cfg!(windows)) {
+            self.media_tried = true;
+            self.media = media::Media::new(self.hwnd, ctx.clone());
+        }
+        let keys = self.media.as_ref().map(|m| m.keys()).unwrap_or_default();
+        for k in keys {
+            match k {
+                media::Key::Toggle => self.toggle_pause(),
+                media::Key::Play if self.paused => self.toggle_pause(),
+                media::Key::Pause if !self.paused => self.toggle_pause(),
+                media::Key::Next => self.skip(&ctx, 1),
+                media::Key::Prev => match &self.song {
+                    Some(sg) if sg.position() > 3.0 => sg.seek(0.0),
+                    _ => self.skip(&ctx, -1),
+                },
+                _ => {}
+            }
+        }
+        if let Some(m) = &mut self.media {
+            let track = self.current.and_then(|i| self.queue.get(i));
+            m.show(track, self.paused || self.song.is_none());
         }
         // V: the visualizer's next style (on Now playing, not while typing).
         if self.np_open && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::V) && i.modifiers.is_none()) {
