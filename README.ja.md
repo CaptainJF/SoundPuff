@@ -40,7 +40,11 @@
 **Windows（10/11）:** [Releases](https://github.com/CaptainJF/SoundPuff/releases/latest) から `SoundPuff-setup-<バージョン>.exe` をダウンロードして実行してください。
 インストール不要で使いたい場合は `SoundPuff.zip` を展開して `SoundPuff.exe` を起動します。
 
+> **「WindowsによってPCが保護されました」** と出たら、**「詳細情報」→「実行」** を押してください。有料のコード署名をしていないために出る表示です。ソースはすべて公開しており、`SHA256SUMS.txt` でダウンロードしたファイルを確認できます。
+
 **macOS（11 以降、Apple シリコン・Intel 両対応）:** `SoundPuff-macos.zip` をダウンロードして展開し、`SoundPuff.app` をアプリケーションフォルダに移します。Apple の署名がないため、初回だけ右クリック →「開く」で起動してください。
+
+> macOS 15 以降で「開けません」と出た場合は、**システム設定 →「プライバシーとセキュリティ」** を下までスクロールし、SoundPuff の横の **「このまま開く」** を押してください。
 
 ## ビルド
 

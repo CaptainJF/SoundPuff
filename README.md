@@ -40,7 +40,11 @@
 **Windows (10/11):** download `SoundPuff-setup-<version>.exe` from [Releases](https://github.com/CaptainJF/SoundPuff/releases/latest) and run it.
 For a portable copy, unzip `SoundPuff.zip` and start `SoundPuff.exe`.
 
+> If Windows shows **"Windows protected your PC"**, click **More info → Run anyway**. It appears because the app isn't code-signed (signing certificates cost money); the source is all here, and `SHA256SUMS.txt` lets you check the download.
+
 **macOS (11+, Apple silicon and Intel):** download `SoundPuff-macos.zip`, unzip it and move `SoundPuff.app` to Applications. The app isn't signed by Apple, so the first time right-click it and choose **Open**.
+
+> On macOS 15 or later, if it says the app can't be opened, go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to SoundPuff.
 
 ## Build
 
