@@ -6158,14 +6158,26 @@ fn win_fullscreen(hwnd: isize, on: bool) -> bool {
 fn keep_maximized_short(hwnd: isize) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
-        let r = unsafe { DefSubclassProc(h, msg, wp, lp) };
-        if msg == WM_NCCALCSIZE && wp != 0 && unsafe { IsZoomed(h) } != 0 {
+        // The whole window is the drawing area: no title bar or frame of Windows' own (on
+        // Windows 10 one could be left at the top, black, with clicks landing below the
+        // pointer). Maximized, it's the monitor's work area, a pixel short.
+        if msg == WM_NCCALCSIZE && wp != 0 {
             let p = lp as *mut NCCALCSIZE_PARAMS;
-            unsafe { (*p).rgrc[0].bottom -= 1 };
+            if unsafe { IsZoomed(h) } != 0 {
+                let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) } != 0 {
+                    let mut w = mi.rcWork;
+                    w.bottom -= 1;
+                    unsafe { (*p).rgrc[0] = w };
+                }
+            }
+            return 0;
         }
-        r
+        unsafe { DefSubclassProc(h, msg, wp, lp) }
     }
     if hwnd == 0 {
         return;
