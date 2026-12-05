@@ -5001,6 +5001,29 @@ impl eframe::App for App {
             }
         }
         self.pump(ctx);
+        // The keyboard's media keys: here, so they work while the window is minimized too.
+        if !self.media_tried && (self.hwnd != 0 || !cfg!(windows)) {
+            self.media_tried = true;
+            self.media = media::Media::new(self.hwnd, ctx.clone());
+        }
+        let keys = self.media.as_ref().map(|m| m.keys()).unwrap_or_default();
+        for k in keys {
+            match k {
+                media::Key::Toggle => self.toggle_pause(),
+                media::Key::Play if self.paused => self.toggle_pause(),
+                media::Key::Pause if !self.paused => self.toggle_pause(),
+                media::Key::Next => self.skip(ctx, 1),
+                media::Key::Prev => match &self.song {
+                    Some(sg) if sg.position() > 3.0 => sg.seek(0.0),
+                    _ => self.skip(ctx, -1),
+                },
+                _ => {}
+            }
+        }
+        if let Some(m) = &mut self.media {
+            let track = self.current.and_then(|i| self.queue.get(i));
+            m.show(track, self.paused || self.song.is_none());
+        }
         // Full screen is Now playing's: closed (a link to an artist, ⌄, Esc), it goes too.
         if self.fullscreen && !self.np_open && self.current.is_some() {
             self.set_fullscreen(ctx, false);
@@ -5053,29 +5076,6 @@ impl eframe::App for App {
                     s.seek((s.position() + step).clamp(0.0, (total - 1.0).max(0.0)));
                 }
             }
-        }
-        // The keyboard's media keys.
-        if !self.media_tried && (self.hwnd != 0 || !cfg!(windows)) {
-            self.media_tried = true;
-            self.media = media::Media::new(self.hwnd, ctx.clone());
-        }
-        let keys = self.media.as_ref().map(|m| m.keys()).unwrap_or_default();
-        for k in keys {
-            match k {
-                media::Key::Toggle => self.toggle_pause(),
-                media::Key::Play if self.paused => self.toggle_pause(),
-                media::Key::Pause if !self.paused => self.toggle_pause(),
-                media::Key::Next => self.skip(&ctx, 1),
-                media::Key::Prev => match &self.song {
-                    Some(sg) if sg.position() > 3.0 => sg.seek(0.0),
-                    _ => self.skip(&ctx, -1),
-                },
-                _ => {}
-            }
-        }
-        if let Some(m) = &mut self.media {
-            let track = self.current.and_then(|i| self.queue.get(i));
-            m.show(track, self.paused || self.song.is_none());
         }
         // V: the visualizer's next style (on Now playing, not while typing).
         if self.np_open && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::V) && i.modifiers.is_none()) {
