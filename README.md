@@ -17,7 +17,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><b>⬇ Download the latest release</b></a>
+  <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><img src="https://img.shields.io/badge/Download%20latest-ff5500?style=for-the-badge&logo=github&logoColor=white" alt="Download latest" height="40"></a>
+  <a href="https://github.com/CaptainJF/SoundPuff/releases"><img src="https://img.shields.io/github/downloads/CaptainJF/SoundPuff/total?style=for-the-badge&label=Total%20downloads&labelColor=1f1f1f&color=ff5500" alt="Total downloads" height="40"></a>
 </p>
 
 <p align="center"><img src="docs/player.gif" alt="Now playing with the visualizer" width="90%"></p>

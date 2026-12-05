@@ -17,7 +17,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><b>⬇ 最新版をダウンロード</b></a>
+  <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E3%82%92%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89-ff5500?style=for-the-badge&logo=github&logoColor=white" alt="最新版をダウンロード" height="40"></a>
+  <a href="https://github.com/CaptainJF/SoundPuff/releases"><img src="https://img.shields.io/github/downloads/CaptainJF/SoundPuff/total?style=for-the-badge&label=%E7%B7%8F%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89%E6%95%B0&labelColor=1f1f1f&color=ff5500" alt="総ダウンロード数" height="40"></a>
 </p>
 
 <p align="center"><img src="docs/player.gif" alt="ビジュアライザー付きの再生画面" width="90%"></p>
