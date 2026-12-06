@@ -399,7 +399,7 @@ impl Background {
             let msg = self.note.clone().unwrap_or_else(|| if self.we.is_some() { tl("選ぶとコピーされ、ワークショップの購読をやめても使えます").into() } else { tl("ファイルをこの画面にドロップしても追加できます").into() });
             crate::emoji::text(&p, pos2(foot.left() + 28.0, foot.center().y), egui::Align2::LEFT_CENTER, crate::elide(&msg, foot.width() - 200.0, 12.5), FontId::proportional(12.5), if self.note.is_some() { crate::text() } else { crate::faint() });
             if self.note.is_some() {
-                p.circle_filled(pos2(foot.left() + 18.0, foot.center().y), 3.0, crate::ORANGE);
+                p.circle_filled(pos2(foot.left() + 18.0, foot.center().y), 3.0, crate::accent());
             }
             let done = Rect::from_min_size(pos2(foot.right() - 28.0 - 92.0, foot.center().y - 17.0), vec2(92.0, 34.0));
             let d = ui.interact(done, ui.scope_id().with("bg-done"), Sense::click());
@@ -466,10 +466,10 @@ impl Background {
                                 // Add: a dashed drop zone.
                                 let lit = hov || hovering_files;
                                 let p = ui.painter();
-                                p.rect_filled(img, CornerRadius::same(12), if lit { Color32::from_rgba_unmultiplied(255, 85, 0, 22) } else { crate::ink(6) });
-                                dashed_rect(p, img.shrink(1.0), 12.0, Stroke::new(1.4, if lit { crate::ORANGE } else { crate::ink(60) }));
+                                p.rect_filled(img, CornerRadius::same(12), if lit { crate::accent_a(22) } else { crate::ink(6) });
+                                dashed_rect(p, img.shrink(1.0), 12.0, Stroke::new(1.4, if lit { crate::accent() } else { crate::ink(60) }));
                                 let c = img.center() - vec2(0.0, 10.0);
-                                p.circle_filled(c, 17.0, if lit { crate::ORANGE } else { crate::ink(22) });
+                                p.circle_filled(c, 17.0, if lit { crate::accent() } else { crate::ink(22) });
                                 p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(2.0, crate::text()));
                                 p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], Stroke::new(2.0, crate::text()));
                                 p.text(c + vec2(0.0, 30.0), egui::Align2::CENTER_CENTER, if hovering_files { tl("ここにドロップ") } else { tl("画像・GIF・動画") }, FontId::proportional(11.5), crate::dim());
@@ -494,7 +494,7 @@ impl Background {
                                 p.rect_filled(img, CornerRadius::same(12), crate::ink(12));
                                 if id.is_none() {
                                     // No background: the artwork glow, hinted by a soft orange blob.
-                                    p.circle_filled(img.center() + vec2(-tw * 0.12, 4.0), th * 0.36, Color32::from_rgba_unmultiplied(255, 85, 0, 40));
+                                    p.circle_filled(img.center() + vec2(-tw * 0.12, 4.0), th * 0.36, crate::accent_a(40));
                                     p.circle_filled(img.center() + vec2(tw * 0.14, -6.0), th * 0.28, Color32::from_rgba_unmultiplied(150, 80, 255, 36));
                                     p.text(img.center(), egui::Align2::CENTER_CENTER, tl("なし"), crate::bold(15.0), crate::dim());
                                 }
@@ -750,7 +750,7 @@ impl Background {
                         tile_chrome(p, img, Some(if it.kind == "video" { tl("動画") } else { "Web" }), false, hov);
                         if added {
                             let b = Rect::from_min_size(pos2(img.right() - 70.0, img.top() + 9.0), vec2(61.0, 19.0));
-                            p.rect_filled(b, CornerRadius::same(10), crate::ORANGE);
+                            p.rect_filled(b, CornerRadius::same(10), crate::accent());
                             p.text(b.center(), egui::Align2::CENTER_CENTER, tl("追加済み"), crate::bold(10.5), Color32::WHITE);
                         }
                         if self.we_busy.as_deref() == Some(&it.name) {
@@ -852,16 +852,16 @@ fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInc
     let t = ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);
     let p = ui.painter();
     p.text(pos2(r.left(), r.top() + 9.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.0), if enabled { crate::text() } else { crate::faint() });
-    p.text(pos2(r.right(), r.top() + 9.0), egui::Align2::RIGHT_CENTER, fmt(*v), FontId::proportional(12.5), if hit.dragged() { crate::ORANGE } else { crate::dim() });
+    p.text(pos2(r.right(), r.top() + 9.0), egui::Align2::RIGHT_CENTER, fmt(*v), FontId::proportional(12.5), if hit.dragged() { crate::accent() } else { crate::dim() });
     p.rect_filled(track, CornerRadius::same(2), crate::ink(28));
     let filled = Rect::from_min_max(track.min, pos2(track.left() + track.width() * t, track.bottom()));
-    p.rect_filled(filled, CornerRadius::same(2), if enabled { crate::ORANGE } else { crate::ink(60) });
+    if enabled { crate::accent_bar(p, filled, 2) } else { p.rect_filled(filled, CornerRadius::same(2), crate::ink(60)); }
     let knob = pos2(filled.right(), track.center().y);
     let big = hit.hovered() || hit.dragged();
     if enabled {
         p.circle_filled(knob, if big { 8.5 } else { 7.0 }, Color32::WHITE);
         if hit.dragged() {
-            p.circle_filled(knob, 14.0, Color32::from_rgba_unmultiplied(255, 85, 0, 40));
+            p.circle_filled(knob, 14.0, crate::accent_a(40));
         }
         if big {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -879,7 +879,7 @@ pub fn toggle(ui: &mut egui::Ui, label: &str, desc: &str, v: &mut bool, enabled:
     p.text(pos2(r.left(), r.top() + 31.0), egui::Align2::LEFT_CENTER, desc, FontId::proportional(11.5), crate::faint());
     let sw = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(38.0, 22.0));
     let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("toggle", label)), *v, 0.15);
-    let on_col = if enabled { crate::ORANGE } else { Color32::from_rgba_unmultiplied(255, 85, 0, 70) };
+    let on_col = if enabled { crate::accent() } else { crate::accent_a(70) };
     let off_col = crate::ink(if enabled { 40 } else { 18 });
     p.rect_filled(sw, CornerRadius::same(11), lerp_color(off_col, on_col, t));
     let k = pos2(egui::lerp(sw.left() + 11.0..=sw.right() - 11.0, t), sw.center().y);
@@ -955,10 +955,10 @@ fn tile_chrome(p: &egui::Painter, img: Rect, tag: Option<&str>, on: bool, hov: b
         p.text(b.center(), egui::Align2::CENTER_CENTER, tag, crate::bold(10.0), crate::text());
     }
     if on {
-        p.rect_stroke(img.expand(3.0), CornerRadius::same(15), Stroke::new(2.5, crate::ORANGE), egui::StrokeKind::Inside);
+        p.rect_stroke(img.expand(3.0), CornerRadius::same(15), Stroke::new(2.5, crate::accent()), egui::StrokeKind::Inside);
         // A check in the corner.
         let c = pos2(img.left() + 18.0, img.bottom() - 18.0);
-        p.circle_filled(c, 11.0, crate::ORANGE);
+        p.circle_filled(c, 11.0, crate::accent());
         p.line(vec![c + vec2(-4.5, 0.0), c + vec2(-1.2, 3.4), c + vec2(4.8, -3.2)], Stroke::new(2.0, Color32::WHITE));
     } else if hov {
         p.rect_stroke(img, CornerRadius::same(12), Stroke::new(1.5, crate::ink(110)), egui::StrokeKind::Inside);

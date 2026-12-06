@@ -5,6 +5,23 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.15
+
+日本語
+- 設定で、ダークテーマの色を4種類（デフォルト・ミッドナイト・モカ・AMOLED）から選べるようにしました
+- アクセントカラーを8色から選べるようにしました。カラーコードで好きな色にもできます
+- 再生バーやボタンを2色のグラデーションにできるようにしました
+
+English
+- Settings now let you pick one of four dark theme colours: Default, Midnight, Mocha and AMOLED
+- Pick one of eight accent colours, or any colour by its code
+- The progress bar and buttons can be a two-colour gradient
+
+한국어
+- 설정에서 다크 테마 색상을 4가지(기본·미드나이트·모카·AMOLED) 중에서 고를 수 있습니다
+- 강조 색상을 8가지 중에서 고르거나, 색상 코드로 원하는 색을 쓸 수 있습니다
+- 재생 바와 버튼을 2색 그라데이션으로 만들 수 있습니다
+
 ## v0.1.14
 
 日本語

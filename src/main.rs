@@ -29,23 +29,153 @@ use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, T
 use api::{Api, Card, Comment, FeedItem, Hit, Note, Overview, Page, Playlist, Shelf, Tab, Target, Track, User};
 use player::{Player, Song};
 
-const ORANGE: Color32 = Color32::from_rgb(255, 85, 0);
-// ytm-rs's dark theme: near-black with a violet cast, three levels of text; and its light one.
+// The look: light or one of the dark palettes, the accent colour, and whether accents are a
+// two-colour gradient. Set once a frame from the settings (apply_appearance); read anywhere.
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Which dark palette (index into DARK).
+static DARK_I: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xFF5500);
+static ACCENT2: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xFF3377);
+static GRADIENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A dark palette: page, menus, and the three levels of text.
+struct Palette {
+    key: &'static str,
+    name: &'static str,
+    bg: (u8, u8, u8),
+    menu: (u8, u8, u8),
+    text: (u8, u8, u8),
+    dim: (u8, u8, u8),
+    faint: (u8, u8, u8),
+}
+
+const DARK: [Palette; 4] = [
+    // Near-black with a violet cast (the original look).
+    Palette { key: "default", name: "デフォルト", bg: (12, 10, 14), menu: (30, 27, 34), text: (242, 240, 245), dim: (178, 172, 186), faint: (130, 124, 140) },
+    Palette { key: "midnight", name: "ミッドナイト", bg: (8, 12, 22), menu: (22, 29, 46), text: (236, 241, 250), dim: (165, 177, 200), faint: (116, 129, 154) },
+    Palette { key: "mocha", name: "モカ", bg: (17, 13, 11), menu: (38, 31, 27), text: (247, 241, 235), dim: (192, 178, 166), faint: (142, 128, 116) },
+    Palette { key: "amoled", name: "AMOLED", bg: (0, 0, 0), menu: (20, 20, 22), text: (245, 245, 245), dim: (170, 170, 174), faint: (120, 120, 126) },
+];
+
+/// The accent colours on offer, the first the original SoundCloud-ish orange.
+const ACCENTS: [(&str, u32); 8] = [
+    ("orange", 0xFF5500),
+    ("pink", 0xFF3D8B),
+    ("red", 0xEB3241),
+    ("violet", 0x965AFF),
+    ("blue", 0x2E7BFF),
+    ("cyan", 0x00BCD8),
+    ("green", 0x1EC86E),
+    ("yellow", 0xFFBE0A),
+];
+
+fn rgb(c: (u8, u8, u8)) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
+}
+fn hex_col(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+/// "#ff5500" or "ff5500" → 0xFF5500.
+fn parse_hex(s: &str) -> Option<u32> {
+    let s = s.trim().trim_start_matches('#');
+    (s.len() == 6).then(|| u32::from_str_radix(s, 16).ok()).flatten()
+}
+/// A second colour that sits well beside `c`: the hue turned a little toward pink/violet.
+fn auto_second(c: u32) -> u32 {
+    let (r, g, b) = (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let d = mx - mn;
+    let mut h = if d == 0.0 { 0.0 } else if mx == r { 60.0 * ((g - b) / d).rem_euclid(6.0) } else if mx == g { 60.0 * ((b - r) / d + 2.0) } else { 60.0 * ((r - g) / d + 4.0) };
+    let s = if mx == 0.0 { 0.0 } else { d / mx };
+    h = (h - 45.0).rem_euclid(360.0);
+    let (s, v) = (s.max(0.55), mx.max(0.85));
+    let cc = v * s;
+    let x = cc * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = match (h / 60.0) as u32 {
+        0 => (cc, x, 0.0),
+        1 => (x, cc, 0.0),
+        2 => (0.0, cc, x),
+        3 => (0.0, x, cc),
+        4 => (x, 0.0, cc),
+        _ => (cc, 0.0, x),
+    };
+    let m = v - cc;
+    let q = |f: f32| ((f + m) * 255.0).round() as u32;
+    (q(r1) << 16) | (q(g1) << 8) | q(b1)
+}
+
 fn light() -> bool {
     LIGHT.load(std::sync::atomic::Ordering::Relaxed)
 }
+fn dark() -> &'static Palette {
+    &DARK[DARK_I.load(std::sync::atomic::Ordering::Relaxed).min(DARK.len() - 1)]
+}
+/// The accent colour (was always SoundCloud orange).
+fn accent() -> Color32 {
+    hex_col(ACCENT.load(std::sync::atomic::Ordering::Relaxed))
+}
+/// The gradient's other end (the accent itself when gradients are off).
+fn accent2() -> Color32 {
+    if GRADIENT.load(std::sync::atomic::Ordering::Relaxed) { hex_col(ACCENT2.load(std::sync::atomic::Ordering::Relaxed)) } else { accent() }
+}
+/// The accent, see-through.
+fn accent_a(a: u8) -> Color32 {
+    let c = accent();
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+fn gradient_on() -> bool {
+    GRADIENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// A bar filled with the accent: left to right from the accent to the second colour when
+/// gradients are on.
+fn accent_bar(p: &egui::Painter, r: Rect, round: u8) {
+    if !gradient_on() || r.width() < 1.0 {
+        p.rect_filled(r, round, accent());
+        return;
+    }
+    let mut m = egui::Mesh::default();
+    let (a, b) = (accent(), accent2());
+    m.colored_vertex(r.left_top(), a);
+    m.colored_vertex(r.right_top(), b);
+    m.colored_vertex(r.right_bottom(), b);
+    m.colored_vertex(r.left_bottom(), a);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(m);
+}
+/// A disc filled with the accent, the gradient running corner to corner when on.
+fn accent_disc(p: &egui::Painter, c: Pos2, rad: f32) {
+    if !gradient_on() {
+        p.circle_filled(c, rad, accent());
+        return;
+    }
+    let (a, b) = (accent(), accent2());
+    let col = |pt: Pos2| lerp_col(a, b, (((pt.x - c.x) + (pt.y - c.y)) / (4.0 * rad) + 0.5).clamp(0.0, 1.0));
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(c, col(c));
+    let n = 48;
+    for i in 0..=n {
+        let t = i as f32 / n as f32 * std::f32::consts::TAU;
+        let pt = c + vec2(t.cos(), t.sin()) * rad;
+        m.colored_vertex(pt, col(pt));
+        if i > 0 {
+            m.add_triangle(0, i, i + 1);
+        }
+    }
+    p.add(m);
+}
+
 fn bg() -> Color32 {
-    if light() { Color32::from_rgb(246, 245, 248) } else { Color32::from_rgb(12, 10, 14) }
+    if light() { Color32::from_rgb(246, 245, 248) } else { rgb(dark().bg) }
 }
 fn text() -> Color32 {
-    if light() { Color32::from_rgb(22, 20, 26) } else { Color32::from_rgb(242, 240, 245) }
+    if light() { Color32::from_rgb(22, 20, 26) } else { rgb(dark().text) }
 }
 fn dim() -> Color32 {
-    if light() { Color32::from_rgb(86, 82, 96) } else { Color32::from_rgb(178, 172, 186) }
+    if light() { Color32::from_rgb(86, 82, 96) } else { rgb(dark().dim) }
 }
 fn faint() -> Color32 {
-    if light() { Color32::from_rgb(128, 122, 138) } else { Color32::from_rgb(130, 124, 140) }
+    if light() { Color32::from_rgb(128, 122, 138) } else { rgb(dark().faint) }
 }
 /// A see-through tint of the text colour: hovers, lines, chips.
 fn ink(a: u8) -> Color32 {
@@ -56,7 +186,7 @@ fn shade(a: u8) -> Color32 {
     if light() { Color32::from_white_alpha(a) } else { Color32::from_black_alpha(a) }
 }
 fn menu_fill() -> Color32 {
-    if light() { Color32::WHITE } else { Color32::from_rgb(30, 27, 34) }
+    if light() { Color32::WHITE } else { rgb(dark().menu) }
 }
 
 enum Msg {
@@ -247,6 +377,15 @@ struct App {
     bg: background::Background,
     /// Settings › theme: 0 match the device, 1 light, 2 dark.
     theme: usize,
+    /// Which dark palette (DARK), the accent colour, and the gradient's second colour
+    /// (None: picked to suit the accent).
+    dark_i: usize,
+    accent_v: u32,
+    accent2_v: Option<u32>,
+    gradient: bool,
+    /// What's typed in the colour-code boxes.
+    accent_edit: String,
+    accent2_edit: String,
     lang: i18n::Lang,
     settings_open: bool,
     update: Option<update::Release>,
@@ -419,7 +558,7 @@ impl App {
             viz_style: std::env::var("SC_VIZ").ok().or_else(|| std::fs::read_to_string(viz_path()).ok()).map_or(viz::Style::Off, |k| viz::Style::from_key(&k)),
             viz_at: 0.0,
             accents: HashMap::new(),
-            viz_colors: (ORANGE, Color32::WHITE),
+            viz_colors: (accent(), Color32::WHITE),
             users: Vec::new(),
             artist: None,
             saved: None,
@@ -455,6 +594,12 @@ impl App {
             notes: Vec::new(),
             spatial: std::fs::read_to_string(spatial_path()).is_ok_and(|s| s.trim() == "on"),
             theme: prefs_get("theme").and_then(|v| ["system", "light", "dark"].iter().position(|x| *x == v)).unwrap_or(0),
+            dark_i: prefs_get("dark").and_then(|v| DARK.iter().position(|d| d.key == v)).unwrap_or(0),
+            accent_v: prefs_get("accent").and_then(|v| ACCENTS.iter().find(|a| a.0 == v).map(|a| a.1).or_else(|| parse_hex(&v))).unwrap_or(ACCENTS[0].1),
+            accent2_v: prefs_get("accent2").and_then(|v| parse_hex(&v)),
+            gradient: prefs_get("gradient").is_some_and(|v| v == "on"),
+            accent_edit: String::new(),
+            accent2_edit: String::new(),
             lang: i18n::Lang::from_code(&prefs_get("lang").unwrap_or_default()),
             settings_open: false,
             update: None,
@@ -1476,9 +1621,9 @@ impl App {
             let label = tlf(tl("アップデート v{}"), &[&r.version]);
             let resp = ui.interact(r_rect, ui.scope_id().with("nav-update"), Sense::click());
             let resp = if self.side_rail { resp.on_hover_text(label.clone()) } else { resp };
-            p.rect_filled(r_rect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(255, 85, 0, if resp.hovered() { 60 } else { 38 }));
+            p.rect_filled(r_rect, CornerRadius::same(8), accent_a(if resp.hovered() { 60 } else { 38 }));
             let c = pos2(r_rect.left() + 22.0, r_rect.center().y);
-            p.circle_filled(c, 8.0, ORANGE);
+            p.circle_filled(c, 8.0, accent());
             p.line_segment([c + vec2(0.0, -4.0), c + vec2(0.0, 3.5)], Stroke::new(1.8, Color32::WHITE));
             p.line(vec![c + vec2(-3.5, 0.5), c + vec2(0.0, 4.0), c + vec2(3.5, 0.5)], Stroke::new(1.8, Color32::WHITE));
             emoji::text(&pt, pos2(r_rect.left() + 46.0, r_rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.5), text());
@@ -1559,7 +1704,7 @@ impl App {
             emoji::text(&p, pos2(rect.left() + 20.0, y + 40.0), egui::Align2::LEFT_TOP, tl("見られるようになります"), FontId::proportional(12.0), dim());
             let b = Rect::from_min_size(pos2(rect.left() + 20.0, y + 68.0), vec2(112.0, 34.0));
             let resp = ui.interact(b, ui.scope_id().with("sign-in"), Sense::click());
-            p.rect_filled(b, CornerRadius::same(17), if resp.hovered() { Color32::from_rgb(255, 110, 40) } else { ORANGE });
+            p.rect_filled(b, CornerRadius::same(17), if resp.hovered() { lerp_col(accent(), Color32::WHITE, 0.15) } else { accent() });
             p.text(b.center(), egui::Align2::CENTER_CENTER, if self.signing_in { tl("ログイン中…") } else { tl("ログイン") }, bold(13.5), Color32::WHITE);
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1722,7 +1867,7 @@ impl App {
                 round_image(&np, &t, av, 11.0);
             }
             (Some(u), None) => {
-                np.circle_filled(av, 11.0, ORANGE);
+                np.circle_filled(av, 11.0, accent());
                 np.text(av, egui::Align2::CENTER_CENTER, u.name.chars().next().unwrap_or('?').to_uppercase().to_string(), bold(11.0), Color32::WHITE);
             }
             _ => {
@@ -1756,7 +1901,7 @@ impl App {
             let t = ctx.animate_bool_with_time(egui::Id::unique("bell-out"), self.bell_out, 0.18);
             let t = t * t * (3.0 - 2.0 * t);
             if t < 0.5 && new_notes {
-                np.circle_filled(av + vec2(8.0, -8.0), 3.5, ORANGE);
+                np.circle_filled(av + vec2(8.0, -8.0), 3.5, accent());
             }
             if t <= 0.0 {
                 return;
@@ -1777,7 +1922,7 @@ impl App {
             }
             icon_bell(&np, bc, lerp_col(dim(), text(), h));
             if new_notes {
-                np.circle_filled(bc + vec2(6.0, -6.0), 3.5, ORANGE);
+                np.circle_filled(bc + vec2(6.0, -6.0), 3.5, accent());
             }
             if br.clicked() {
                 self.notes_open = !self.notes_open;
@@ -1859,7 +2004,7 @@ impl App {
                         let line = if n.what.is_empty() { ago(&n.at) } else { format!("{}　·　{}", n.what, ago(&n.at)) };
                         emoji::text(&p, pos2(x, r.top() + 38.0), egui::Align2::LEFT_CENTER, elide(&line, 280.0, 12.0), FontId::proportional(12.0), faint());
                         if n.at > self.notes_seen_before(i) {
-                            p.circle_filled(pos2(r.right() - 10.0, r.center().y), 3.5, ORANGE);
+                            p.circle_filled(pos2(r.right() - 10.0, r.center().y), 3.5, accent());
                         }
                         if resp.clicked() {
                             open_user = Some(n.user.clone());
@@ -2030,7 +2175,7 @@ impl App {
                 // Darken, and a play button in the corner, as the site does.
                 p.rect_filled(cover, CornerRadius::same(8), Color32::from_black_alpha(70));
                 let on = resp.hover_pos().is_some_and(|m| m.distance(pc) <= 21.0);
-                p.circle_filled(pc, if on { 21.0 } else { 19.0 }, ORANGE);
+                accent_disc(&p, pc, if on { 21.0 } else { 19.0 });
                 play_triangle(&p, pc, 6.5, Color32::WHITE);
             }
         }
@@ -2317,7 +2462,7 @@ impl App {
                 match me.avatar.clone().and_then(|u| self.image(ui.ctx(), &u, Kind::Thumb)) {
                     Some(t) => round_image(&p, &t, c, 21.0),
                     None => {
-                        p.circle_filled(c, 21.0, ORANGE);
+                        accent_disc(&p, c, 21.0);
                     }
                 }
                 emoji::text(&p, pos2(r.left() + 54.0, r.center().y - 8.0), egui::Align2::LEFT_CENTER, elide(&me.name, 160.0, 14.0), bold(14.0), text());
@@ -2448,7 +2593,7 @@ impl App {
                 let on = *t == lib;
                 p.text(pos2(x, ty), egui::Align2::LEFT_CENTER, *label, if on { bold(14.5) } else { font }, if on || resp.hovered() { text() } else { dim() });
                 if on {
-                    p.rect_filled(Rect::from_min_max(pos2(x, ty + 14.0), pos2(x + w, ty + 16.0)), 0, ORANGE);
+                    p.rect_filled(Rect::from_min_max(pos2(x, ty + 14.0), pos2(x + w, ty + 16.0)), 0, accent());
                 }
                 if resp.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2669,7 +2814,7 @@ impl App {
             // The Reposts switch.
             let sw = Rect::from_min_size(pos2(h.right() - PAD - 38.0, h.top() + 18.0), vec2(38.0, 22.0));
             let resp = ui.interact(sw.expand2(vec2(80.0, 4.0)), ui.scope_id().with("feed-rp"), Sense::click());
-            p.rect_filled(sw, CornerRadius::same(11), if self.feed_reposts { ORANGE } else { ink(40) });
+            p.rect_filled(sw, CornerRadius::same(11), if self.feed_reposts { accent() } else { ink(40) });
             p.circle_filled(pos2(if self.feed_reposts { sw.right() - 11.0 } else { sw.left() + 11.0 }, sw.center().y), 8.0, Color32::WHITE);
             p.text(pos2(sw.left() - 10.0, sw.center().y), egui::Align2::RIGHT_CENTER, tl("リポスト"), FontId::proportional(13.0), dim());
             if resp.hovered() {
@@ -2852,8 +2997,8 @@ impl App {
             let x = wr.left() + k as f32 * 3.0;
             let v = data.as_ref().map_or(0.08, |d| d[(k * d.len() / n.max(1)).min(d.len() - 1)]).max(0.04);
             let on = (k as f32 / n as f32) < frac;
-            let col = if on { ORANGE } else { ink(150) };
-            let refl = if on { Color32::from_rgba_unmultiplied(255, 85, 0, 90) } else { ink(50) };
+            let col = if on { accent() } else { ink(150) };
+            let refl = if on { accent_a(90) } else { ink(50) };
             p.rect_filled(Rect::from_min_max(pos2(x, mid - v * (mid - wr.top())), pos2(x + 2.0, mid)), 0, col);
             p.rect_filled(Rect::from_min_max(pos2(x, mid + 1.0), pos2(x + 2.0, mid + 1.0 + v * (wr.bottom() - mid))), 0, refl);
         }
@@ -2882,7 +3027,7 @@ impl App {
             let resp = ui.interact(r, ui.scope_id().with((salt.0, key, salt.1)), Sense::click());
             let menu_open = key == "more" && self.menu.as_ref().is_some_and(|(m, _)| m.id == t.id);
             p.rect_filled(r, CornerRadius::same(4), ink(if resp.hovered() || menu_open { 30 } else { 16 }));
-            let col = if on || (key == "more" && menu_open) { ORANGE } else { text() };
+            let col = if on || (key == "more" && menu_open) { accent() } else { text() };
             let ic = pos2(if label.is_some() { r.left() + 17.0 } else { r.center().x }, r.center().y);
             match key {
                 "like" => {
@@ -2972,6 +3117,12 @@ impl App {
     }
 
     /// One of a song's actions, from its ⋯ menu or now playing's.
+    /// Downloading is only offered where SoundCloud's own site offers it: the uploader allows
+    /// it, or it's the signed-in account's own upload.
+    fn can_download(&self, t: &Track) -> bool {
+        !t.permalink.is_empty() && (t.downloadable || self.me.as_ref().is_some_and(|m| m.id != 0 && m.id == t.uploader.id))
+    }
+
     fn track_action(&mut self, ctx: &egui::Context, t: Track, label: &str) {
         let ctx2 = ctx.clone();
         let liked = self.liked.contains(&t.id);
@@ -2995,7 +3146,7 @@ impl App {
                 ctx2.copy_text(t.permalink.clone());
                 self.toast = Some((tl("リンクをコピーしました").into(), Instant::now()));
             }
-            "ダウンロード" => {
+            "ダウンロード" if self.can_download(&t) => {
                 let dir = download::folder();
                 let tr = t.clone();
                 self.toast = Some((tl("ダウンロードしています…").into(), Instant::now()));
@@ -3085,8 +3236,19 @@ impl App {
             2 => false,
             _ => ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Light),
         };
-        if want != light() {
-            LIGHT.store(want, std::sync::atomic::Ordering::Relaxed);
+        use std::sync::atomic::Ordering::Relaxed;
+        let second = self.accent2_v.unwrap_or_else(|| auto_second(self.accent_v));
+        let changed = want != light()
+            || DARK_I.load(Relaxed) != self.dark_i
+            || ACCENT.load(Relaxed) != self.accent_v
+            || ACCENT2.load(Relaxed) != second
+            || GRADIENT.load(Relaxed) != self.gradient;
+        if changed {
+            LIGHT.store(want, Relaxed);
+            DARK_I.store(self.dark_i, Relaxed);
+            ACCENT.store(self.accent_v, Relaxed);
+            ACCENT2.store(second, Relaxed);
+            GRADIENT.store(self.gradient, Relaxed);
             set_visuals(ctx);
         }
     }
@@ -3094,7 +3256,122 @@ impl App {
     fn save_prefs(&self) {
         let theme = ["system", "light", "dark"][self.theme.min(2)];
         let onoff = |b: bool| if b { "on" } else { "off" };
-        let _ = std::fs::write(prefs_path(), format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\nmini={}\nspeed={}\neq={}\nxfade={}\nautoplay={}\nwave_comments={}\nwave={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused), if self.mini_square { "square" } else { "wide" }, self.speed_i, self.eq_i, self.xfade_i, onoff(self.related_on), onoff(self.wave_comments), onoff(self.wave_on)));
+        let accent = ACCENTS.iter().find(|a| a.1 == self.accent_v).map_or_else(|| format!("#{:06x}", self.accent_v), |a| a.0.to_string());
+        let accent2 = self.accent2_v.map_or_else(|| "auto".to_string(), |v| format!("#{v:06x}"));
+        let look = format!("dark={}\naccent={accent}\naccent2={accent2}\ngradient={}\n", DARK[self.dark_i.min(DARK.len() - 1)].key, onoff(self.gradient));
+        let _ = std::fs::write(prefs_path(), look + &format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\nmini={}\nspeed={}\neq={}\nxfade={}\nautoplay={}\nwave_comments={}\nwave={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused), if self.mini_square { "square" } else { "wide" }, self.speed_i, self.eq_i, self.xfade_i, onoff(self.related_on), onoff(self.wave_comments), onoff(self.wave_on)));
+    }
+
+    /// The dark palettes, the accent colour and the gradient, in settings. True if changed.
+    fn look_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let hand = |ui: &egui::Ui, r: &egui::Response| {
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        };
+        // Dark palettes: a small picture of each.
+        ui.add_space(16.0);
+        ui.label(RichText::new(tl("ダークテーマの色")).size(14.0).color(dim()));
+        ui.add_space(6.0);
+        let (row, _) = ui.allocate_exact_size(vec2(420.0, 74.0), Sense::hover());
+        let gap = 8.0;
+        let w = (row.width() - gap * (DARK.len() as f32 - 1.0)) / DARK.len() as f32;
+        for (i, d) in DARK.iter().enumerate() {
+            let card = Rect::from_min_size(pos2(row.left() + i as f32 * (w + gap), row.top()), vec2(w, 52.0));
+            let resp = ui.interact(card, ui.id().with(("dark-card", i)), Sense::click());
+            hand(ui, &resp);
+            let p = ui.painter();
+            p.rect_filled(card, 10, rgb(d.bg));
+            // a menu, two lines of text and an accent bar, in that palette
+            let menu = Rect::from_min_size(card.min + vec2(8.0, 8.0), vec2(w * 0.42, 36.0));
+            p.rect_filled(menu, 5, rgb(d.menu));
+            p.rect_filled(Rect::from_min_size(menu.min + vec2(w * 0.48, 4.0), vec2(w * 0.36, 4.0)), 2, rgb(d.text));
+            p.rect_filled(Rect::from_min_size(menu.min + vec2(w * 0.48, 13.0), vec2(w * 0.26, 4.0)), 2, rgb(d.dim));
+            accent_bar(p, Rect::from_min_size(menu.min + vec2(w * 0.48, 26.0), vec2(w * 0.36, 3.0)), 1);
+            let on = self.dark_i == i;
+            let stroke = if on { Stroke::new(2.0, accent()) } else if resp.hovered() { Stroke::new(1.0, ink(90)) } else { Stroke::new(1.0, ink(30)) };
+            p.rect_stroke(card, 10, stroke, egui::StrokeKind::Inside);
+            p.text(pos2(card.center().x, card.bottom() + 12.0), egui::Align2::CENTER_CENTER, tl(d.name), FontId::proportional(12.0), if on { text() } else { dim() });
+            if resp.clicked() && !on {
+                self.dark_i = i;
+                changed = true;
+            }
+        }
+        // Accent colours, and one of your own.
+        ui.add_space(14.0);
+        ui.label(RichText::new(tl("アクセントカラー")).size(14.0).color(dim()));
+        ui.add_space(6.0);
+        let preset = ACCENTS.iter().position(|a| a.1 == self.accent_v);
+        let (row, _) = ui.allocate_exact_size(vec2(420.0, 34.0), Sense::hover());
+        let n = ACCENTS.len() + 1;
+        let step = row.width() / n as f32;
+        for i in 0..n {
+            let c = pos2(row.left() + step * (i as f32 + 0.5), row.center().y);
+            let hit = Rect::from_center_size(c, vec2(32.0, 32.0));
+            let custom = i == ACCENTS.len();
+            let tip = if custom { tl("好きな色") } else { tl(["オレンジ", "ピンク", "レッド", "バイオレット", "ブルー", "シアン", "グリーン", "イエロー"][i]) };
+            let resp = ui.interact(hit, ui.id().with(("accent", i)), Sense::click()).on_hover_text(tip);
+            hand(ui, &resp);
+            let p = ui.painter();
+            let on = if custom { preset.is_none() } else { preset == Some(i) };
+            if custom {
+                // a colour wheel
+                let k = 12;
+                for j in 0..k {
+                    let a0 = j as f32 / k as f32 * std::f32::consts::TAU;
+                    let a1 = (j + 1) as f32 / k as f32 * std::f32::consts::TAU;
+                    let col = egui::ecolor::Hsva::new(j as f32 / k as f32, 0.85, 1.0, 1.0);
+                    p.add(egui::Shape::convex_polygon(vec![c, c + vec2(a0.cos(), a0.sin()) * 12.0, c + vec2(a1.cos(), a1.sin()) * 12.0], Color32::from(col), Stroke::NONE));
+                }
+                if on {
+                    p.circle_filled(c, 6.0, accent());
+                }
+            } else {
+                p.circle_filled(c, 12.0, hex_col(ACCENTS[i].1));
+            }
+            if on {
+                p.circle_stroke(c, 15.5, Stroke::new(2.0, text()));
+            } else if resp.hovered() {
+                p.circle_stroke(c, 15.5, Stroke::new(1.0, ink(90)));
+            }
+            if resp.clicked() {
+                if custom {
+                    if preset.is_some() {
+                        self.accent_edit = format!("#{:06x}", self.accent_v);
+                    }
+                } else if !on {
+                    self.accent_v = ACCENTS[i].1;
+                    changed = true;
+                }
+            }
+        }
+        if preset.is_none() || !self.accent_edit.is_empty() {
+            changed |= colour_code(ui, tl("カラーコード"), &mut self.accent_edit, &mut |v| self.accent_v = v.unwrap_or(self.accent_v));
+            if ACCENTS.iter().any(|a| a.1 == self.accent_v) && parse_hex(&self.accent_edit) != Some(self.accent_v) {
+                self.accent_edit.clear();
+            }
+        }
+        // The gradient.
+        ui.add_space(8.0);
+        changed |= background::toggle(ui, tl("グラデーション"), tl("再生バーやボタンを2色のグラデーションにします"), &mut self.gradient, true);
+        if self.gradient {
+            if self.accent2_edit.is_empty() {
+                if let Some(v) = self.accent2_v {
+                    self.accent2_edit = format!("#{v:06x}");
+                }
+            }
+            let mut v2 = self.accent2_v;
+            let typed = colour_code(ui, tl("2色目（空欄なら自動）"), &mut self.accent2_edit, &mut |v| v2 = v);
+            if typed {
+                self.accent2_v = v2;
+                changed = true;
+            }
+            ui.add_space(4.0);
+            let (r, _) = ui.allocate_exact_size(vec2(420.0, 8.0), Sense::hover());
+            accent_bar(ui.painter(), r, 4);
+        }
+        changed
     }
 
     fn settings_dialog(&mut self, ctx: &egui::Context) {
@@ -3120,6 +3397,7 @@ impl App {
                 self.theme = th;
                 changed = true;
             }
+            changed |= self.look_settings(ui);
             ui.add_space(18.0);
             ui.label(RichText::new(tl("言語")).size(14.0).color(dim()));
             ui.add_space(6.0);
@@ -3202,13 +3480,13 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                             ui.add_space(12.0);
                         }
                         let head = if i == 0 { tlf(tl("v{} の新しいところ"), &[v]) } else { format!("v{v}") };
-                        ui.label(RichText::new(head).font(bold(13.0)).color(ORANGE));
+                        ui.label(RichText::new(head).font(bold(13.0)).color(accent()));
                         ui.add_space(6.0);
                         for p in pts {
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 10.0;
                                 let (dot, _) = ui.allocate_exact_size(vec2(6.0, 19.0), Sense::hover());
-                                ui.painter().circle_filled(pos2(dot.center().x, dot.top() + 10.0), 3.0, ORANGE);
+                                ui.painter().circle_filled(pos2(dot.center().x, dot.top() + 10.0), 3.0, accent());
                                 ui.add(egui::Label::new(RichText::new(p).size(13.5).color(text())).wrap());
                             });
                             ui.add_space(4.0);
@@ -3449,7 +3727,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     icons.push(("＋", tl("プレイリストに追加"), "list"));
                 }
                 icons.push(("↗", tl("リンクをコピー"), "link"));
-                icons.push(("↓", tl("ダウンロード"), "dl"));
+                if self.can_download(t) {
+                    icons.push(("↓", tl("ダウンロード"), "dl"));
+                }
                 let (row, _) = ui.allocate_exact_size(vec2(iw, 40.0), Sense::hover());
                 let step = iw / icons.len() as f32;
                 for (k, (g, tip, _)) in icons.iter().enumerate() {
@@ -3459,7 +3739,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                         ui.painter().rect_filled(r, 8, ink(18));
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    let col = if *g == "♥" { ORANGE } else { text() };
+                    let col = if *g == "♥" { accent() } else { text() };
                     glyph_icon(ui.painter(), r.center(), g, col);
                     if resp.clicked() {
                         pick = Some(tip);
@@ -3492,7 +3772,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     let resp = ui.interact(r, egui::Id::unique(("np-viz", k)), Sense::click());
                     let on = self.viz_style == st;
                     if on {
-                        ui.painter().rect_filled(r, 14, ORANGE);
+                        ui.painter().rect_filled(r, 14, accent());
                     } else if resp.hovered() {
                         ui.painter().rect_filled(r, 14, ink(22));
                     } else {
@@ -3582,7 +3862,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                             _ => false,
                         };
                         if on {
-                            ui.painter().text(pos2(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, "✓", FontId::proportional(13.0), ORANGE);
+                            ui.painter().text(pos2(r.left() + 14.0, r.center().y), egui::Align2::CENTER_CENTER, "✓", FontId::proportional(13.0), accent());
                         }
                         ui.painter().text(pos2(r.left() + 30.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), text());
                         if resp.clicked() {
@@ -3888,7 +4168,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             items.push((tl("プレイリストに追加"), "＋", true, false));
         }
         items.push((tl("リンクをコピー"), "↗", !t.permalink.is_empty(), false));
-        items.push((tl("ダウンロード"), "↓", !t.permalink.is_empty(), false));
+        items.push((tl("ダウンロード"), "↓", self.can_download(&t), false));
         items.push((tl("次に再生"), "⏭", true, true));
         items.push((tl("再生キューに追加"), "≡", true, false));
         items.push((tl("ステーションを開始"), "◉", true, false));
@@ -3915,7 +4195,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     let col = if *on { text() } else { faint() };
-                    let icol = if *icon == "♥" { ORANGE } else { col };
+                    let icol = if *icon == "♥" { accent() } else { col };
                     glyph_icon(p, pos2(r.left() + 20.0, r.center().y), icon, icol);
                     p.text(pos2(r.left() + 42.0, r.center().y), egui::Align2::LEFT_CENTER, *label, FontId::proportional(13.5), col);
                     if resp.clicked() {
@@ -4021,7 +4301,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let show_genre = wide && r.width() > 760.0 && !t.genre.is_empty();
         let text_right = if show_genre { mid - 20.0 } else { r.right() - 240.0 };
         let tw = (text_right - tx).max(60.0);
-        let title_col = if playing { ORANGE } else { text() };
+        let title_col = if playing { accent() } else { text() };
         emoji::text(&p, pos2(tx, cy - 9.0), egui::Align2::LEFT_CENTER, elide(&t.title, tw, 14.0), FontId::proportional(14.0), title_col);
         let mut sub = t.artist.clone();
         if t.snipped {
@@ -4058,7 +4338,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     p.circle_filled(hc, 14.0, ink(20));
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                glyph_icon(&p, hc, if liked { "♥" } else { "♡" }, if liked { ORANGE } else if hr.hovered() { text() } else { dim() });
+                glyph_icon(&p, hc, if liked { "♥" } else { "♡" }, if liked { accent() } else if hr.hovered() { text() } else { dim() });
             }
             if hr.clicked() {
                 let on = !liked;
@@ -4229,7 +4509,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     }
                     if u.verified {
                         let c = photo.right_bottom() - vec2(18.0, 18.0);
-                        p.circle_filled(c, 11.0, ORANGE);
+                        p.circle_filled(c, 11.0, accent());
                         p.line(vec![c + vec2(-5.0, 0.0), c + vec2(-1.5, 3.5), c + vec2(5.0, -3.5)], Stroke::new(2.0, Color32::WHITE));
                     }
                     emoji::text(&p, pos2(rect.left(), photo.bottom() + 16.0), egui::Align2::LEFT_CENTER, elide(&u.name, 152.0, 14.0), FontId::proportional(14.0), text());
@@ -4313,7 +4593,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 for (k, ((t, tab), w)) in parts.iter().zip(&ws).enumerate() {
                     let r = Rect::from_min_size(pos2(x, y - 10.0), vec2(*w, 20.0));
                     let resp = ui.interact(r, ui.scope_id().with(("stat", k)), Sense::click());
-                    let col = if self.tab == *tab { ORANGE } else if resp.hovered() { text() } else { ink(200) };
+                    let col = if self.tab == *tab { accent() } else if resp.hovered() { text() } else { ink(200) };
                     p.text(pos2(x, y), egui::Align2::LEFT_CENTER, t, font.clone(), col);
                     if resp.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4586,10 +4866,10 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             let r = Rect::from_min_max(pos2(x, line.top()), pos2(x + w, line.bottom()));
             let resp = ui.interact(r.expand2(vec2(8.0, 0.0)), ui.scope_id().with(("tab", label)), Sense::click());
             let active = self.tab == tab;
-            let col = if active { ORANGE } else if resp.hovered() { text() } else { dim() };
+            let col = if active { accent() } else if resp.hovered() { text() } else { dim() };
             emoji::text(&p, pos2(x, line.center().y + 2.0), egui::Align2::LEFT_CENTER, label, font, col);
             if active {
-                p.rect_filled(Rect::from_min_max(pos2(x, line.bottom() - 2.0), pos2(x + w, line.bottom() + 1.0)), 0, ORANGE);
+                p.rect_filled(Rect::from_min_max(pos2(x, line.bottom() - 2.0), pos2(x + w, line.bottom() + 1.0)), 0, accent());
             }
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4789,8 +5069,8 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             let kf = k as f32 / n as f32;
             let on = kf < frac;
             let lit = hover_f.is_some_and(|h| kf < h && !on);
-            let col = if on { ORANGE } else if lit { ink(200) } else { ink(120) };
-            let refl = if on { Color32::from_rgba_unmultiplied(255, 85, 0, 90) } else { ink(45) };
+            let col = if on { accent() } else if lit { ink(200) } else { ink(120) };
+            let refl = if on { accent_a(90) } else { ink(45) };
             p.rect_filled(Rect::from_min_max(pos2(x, mid - v * (mid - wr.top())), pos2(x + 2.0, mid)), 0, col);
             p.rect_filled(Rect::from_min_max(pos2(x, mid + 1.0), pos2(x + 2.0, mid + 1.0 + v * (wr.bottom() - mid))), 0, refl);
         }
@@ -4837,7 +5117,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             let cy = y;
             let band = Rect::from_min_size(pos2(left - 4.0, cy - 10.0), vec2(w + 8.0, 20.0));
             over.rect_filled(band, 3, Color32::from_black_alpha(150));
-            emoji::text(&over, pos2(left + 2.0, cy), egui::Align2::LEFT_CENTER, elide(&c.user, 160.0, 12.0), bold(12.0), ORANGE);
+            emoji::text(&over, pos2(left + 2.0, cy), egui::Align2::LEFT_CENTER, elide(&c.user, 160.0, 12.0), bold(12.0), accent());
             emoji::text(&over, pos2(left + 2.0 + name_w + 10.0, cy), egui::Align2::LEFT_CENTER, body, FontId::proportional(12.5), Color32::WHITE);
         }
         if !list.is_empty() && !self.paused {
@@ -4868,7 +5148,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 }
                 self.accents.get(u).copied().unwrap_or(self.viz_colors)
             }
-            None => (ORANGE, Color32::WHITE),
+            None => (accent(), Color32::WHITE),
         };
         let k = 1.0 - (-dt.clamp(0.0, 0.1) * 3.0).exp();
         self.viz_colors = (viz::approach(self.viz_colors.0, want.0, k), viz::approach(self.viz_colors.1, want.1, k));
@@ -4905,7 +5185,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             ui.label(RichText::new(stats.join("   ·   ")).size(13.0).color(dim()));
             if !t.genre.is_empty() {
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("#{}", t.genre)).size(13.0).color(ORANGE));
+                ui.label(RichText::new(format!("#{}", t.genre)).size(13.0).color(accent()));
             }
             ui.add_space(14.0);
             let frame = egui::Frame::NONE.fill(Color32::from_black_alpha(60)).corner_radius(CornerRadius::same(10)).inner_margin(16.0);
@@ -4973,7 +5253,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                                 open_user = Some(c.who.clone());
                             }
                             if let Some(ms) = c.at_ms {
-                                let at = egui::Button::new(RichText::new(fmt_time(ms as f64 / 1000.0)).size(12.0).color(ORANGE)).frame(false);
+                                let at = egui::Button::new(RichText::new(fmt_time(ms as f64 / 1000.0)).size(12.0).color(accent())).frame(false);
                                 if ui.add(at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     seek = Some(ms as f64 / 1000.0);
                                 }
@@ -5115,7 +5395,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             skip_icon(&p, pos2(tx + 7.0, r.top() + 49.0), false, dim().gamma_multiply(a));
             disc_play(&p, pos2(tx + 32.0, r.top() + 49.0), 10.0, text().gamma_multiply(a), bg().gamma_multiply(a));
             skip_icon(&p, pos2(tx + 57.0, r.top() + 49.0), true, dim().gamma_multiply(a));
-            p.rect_filled(Rect::from_min_size(pos2(r.left(), r.bottom() - 2.0), vec2(r.width() * 0.4, 2.0)), 0, ORANGE.gamma_multiply(a));
+            p.rect_filled(Rect::from_min_size(pos2(r.left(), r.bottom() - 2.0), vec2(r.width() * 0.4, 2.0)), 0, accent().gamma_multiply(a));
         }
         if t > 0.0 {
             let r = Rect::from_center_size(area.center(), vec2(112.0, 112.0));
@@ -5127,7 +5407,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             p.rect_filled(band, CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 }, Color32::from_black_alpha((165.0 * t) as u8));
             let w = Color32::WHITE.gamma_multiply(t);
             emoji::text(&p, pos2(band.left() + 7.0, band.top() + 9.0), egui::Align2::LEFT_CENTER, elide(&title, band.width() - 14.0, 9.5), bold(9.5), w);
-            p.rect_filled(Rect::from_min_size(pos2(band.left() + 7.0, band.top() + 18.0), vec2((band.width() - 14.0) * 0.4, 2.0)), 1, ORANGE.gamma_multiply(t));
+            p.rect_filled(Rect::from_min_size(pos2(band.left() + 7.0, band.top() + 18.0), vec2((band.width() - 14.0) * 0.4, 2.0)), 1, accent().gamma_multiply(t));
             let cy = band.bottom() - 13.0;
             skip_icon(&p, pos2(r.center().x - 22.0, cy), false, w);
             disc_play(&p, pos2(r.center().x, cy), 8.0, w, Color32::from_gray(20).gamma_multiply(t));
@@ -5174,7 +5454,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             emoji::text(&p, pos2(band.left() + 12.0, band.top() + 33.0), egui::Align2::LEFT_CENTER, elide(&artist, s.width() - 24.0, 11.5), FontId::proportional(11.5), Color32::from_gray(200));
             let line = Rect::from_min_size(pos2(band.left() + 12.0, band.top() + 46.0), vec2(band.width() - 24.0, 3.0));
             p.rect_filled(line, 2, Color32::from_white_alpha(60));
-            p.rect_filled(Rect::from_min_size(line.min, vec2(line.width() * frac, 3.0)), 2, ORANGE);
+            accent_bar(&p, Rect::from_min_size(line.min, vec2(line.width() * frac, 3.0)), 2);
             let cy = band.bottom() - 22.0;
             prev_c = pos2(s.center().x - 44.0, cy);
             play_c = pos2(s.center().x, cy);
@@ -5193,7 +5473,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             play_c = pos2(tx + 44.0, cy);
             next_c = pos2(tx + 78.0, cy);
             p.rect_filled(Rect::from_min_size(pos2(s.left(), s.bottom() - 3.0), vec2(s.width(), 3.0)), 0, ink(24));
-            p.rect_filled(Rect::from_min_size(pos2(s.left(), s.bottom() - 3.0), vec2(s.width() * frac, 3.0)), 0, ORANGE);
+            accent_bar(&p, Rect::from_min_size(pos2(s.left(), s.bottom() - 3.0), vec2(s.width() * frac, 3.0)), 0);
             light = false;
         }
         let base = if light { Color32::from_gray(225) } else { dim() };
@@ -5237,7 +5517,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             let pin = btn(ui, pos2(xs[0], y), 10.0, "pin");
             let back = btn(ui, pos2(xs[1], y), 10.0, "back");
             let close = btn(ui, pos2(xs[2], y), 10.0, "close");
-            pin_icon(&p, pos2(xs[0], y), if self.mini_pin { ORANGE } else { fg_hov(&pin, top_col) });
+            pin_icon(&p, pos2(xs[0], y), if self.mini_pin { accent() } else { fg_hov(&pin, top_col) });
             expand_icon(&p, pos2(xs[1], y), fg_hov(&back, top_col));
             let st = Stroke::new(1.3, fg_hov(&close, top_col));
             let c = pos2(xs[2], y);
@@ -5307,10 +5587,10 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let line = Rect::from_min_size(pos2(rect.left(), edge), vec2(rect.width(), thick));
         p.rect_filled(line, 0, ink(31));
         p.rect_filled(Rect::from_min_size(line.min, vec2(line.width() * frac(buffered), thick)), 0, ink(24));
-        p.rect_filled(Rect::from_min_size(line.min, vec2(line.width() * frac(shown), thick)), 0, ORANGE);
+        accent_bar(&p, Rect::from_min_size(line.min, vec2(line.width() * frac(shown), thick)), 0);
         if h > 0.0 && total > 0.0 {
             let over = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("seek-knob")));
-            over.circle_filled(pos2(line.left() + line.width() * frac(shown), line.center().y), 7.0 * h, ORANGE);
+            over.circle_filled(pos2(line.left() + line.width() * frac(shown), line.center().y), 7.0 * h, accent2());
             if let Some(m) = seek.hover_pos().or(seek.interact_pointer_pos()) {
                 let tip = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("seek-tip")));
                 let g = tip.layout_no_wrap(fmt_time(at_x(m.x)), bold(12.0), Color32::WHITE);
@@ -5361,7 +5641,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     p.circle_filled(hc, 15.0, ink(20));
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                glyph_icon(&p, hc, if liked { "♥" } else { "♡" }, if liked { ORANGE } else if hr.hovered() { text() } else { dim() });
+                glyph_icon(&p, hc, if liked { "♥" } else { "♡" }, if liked { accent() } else if hr.hovered() { text() } else { dim() });
                 if hr.clicked() {
                     let on = !liked;
                     self.open_on_site(&t.permalink, if on { tl("いいね") } else { tl("いいねの取り消し") });
@@ -5383,10 +5663,10 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let next = btn(ui, pos2(cx + 50.0, cy), 16.0, "next");
         let rep = btn(ui, pos2(cx + 100.0, cy), 15.0, "repeat");
         let hov = |r: &egui::Response| if r.hovered() { text() } else { dim() };
-        icon_shuffle(&p, pos2(cx - 100.0, cy), if self.shuffle { ORANGE } else { hov(&shuf) });
+        icon_shuffle(&p, pos2(cx - 100.0, cy), if self.shuffle { accent() } else { hov(&shuf) });
         skip_icon(&p, pos2(cx - 50.0, cy), false, hov(&prev));
         skip_icon(&p, pos2(cx + 50.0, cy), true, hov(&next));
-        icon_repeat(&p, pos2(cx + 100.0, cy), if self.repeat > 0 { ORANGE } else { hov(&rep) }, self.repeat == 2);
+        icon_repeat(&p, pos2(cx + 100.0, cy), if self.repeat > 0 { accent() } else { hov(&rep) }, self.repeat == 2);
         p.circle_filled(pos2(cx, cy), 20.0, if play.hovered() { Color32::WHITE } else { text() });
         if self.loading {
             spinner_col(&p, pos2(cx, cy), ui.input(|i| i.time) as f32, bg());
@@ -5428,7 +5708,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         }
         let q_c = pos2(rect.right() - 66.0, cy);
         let q = btn(ui, q_c, 15.0, "queue-btn");
-        icon_queue(&p, q_c, if (self.view == View::Queue && !self.np_open) || (self.np_open && self.np_side) { ORANGE } else { hov(&q) });
+        icon_queue(&p, q_c, if (self.view == View::Queue && !self.np_open) || (self.np_open && self.np_side) { accent() } else { hov(&q) });
         if q.clicked() {
             if self.np_open {
                 self.np_side = !self.np_side;
@@ -5459,7 +5739,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         // Spatial sound: a "3D" pill, orange when on.
         let sp_c = pos2(vol.left() - 52.0, cy);
         let sp = ui.interact(Rect::from_center_size(sp_c, vec2(34.0, 24.0)), ui.scope_id().with("spatial"), Sense::click());
-        let sp_col = if self.spatial { ORANGE } else if sp.hovered() { text() } else { dim() };
+        let sp_col = if self.spatial { accent() } else if sp.hovered() { text() } else { dim() };
         if sp.hovered() {
             p.rect_filled(Rect::from_center_size(sp_c, vec2(34.0, 24.0)), CornerRadius::same(12), ink(16));
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -6094,6 +6374,38 @@ fn bold(size: f32) -> FontId {
 }
 
 /// A rounded button: white with dark text when it's the main one, glassy otherwise.
+/// A "#rrggbb" box with a swatch. Calls `set` with the colour (None when emptied) and
+/// returns true once what's typed is a colour, or the box is cleared.
+fn colour_code(ui: &mut egui::Ui, label: &str, buf: &mut String, set: &mut dyn FnMut(Option<u32>)) -> bool {
+    let mut changed = false;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(12.5).color(dim()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (sw, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            match parse_hex(buf) {
+                Some(v) => {
+                    ui.painter().circle_filled(sw.center(), 10.0, hex_col(v));
+                }
+                None => {
+                    ui.painter().circle_stroke(sw.center(), 9.5, Stroke::new(1.0, ink(60)));
+                }
+            }
+            let r = ui.add(egui::TextEdit::singleline(buf).desired_width(90.0).hint_text("#ff5500").char_limit(7).font(FontId::monospace(13.0)));
+            if r.changed() {
+                if buf.trim().is_empty() {
+                    set(None);
+                    changed = true;
+                } else if let Some(v) = parse_hex(buf) {
+                    set(Some(v));
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
 fn pill_button(ui: &mut egui::Ui, text: &str, primary: bool) -> egui::Response {
     // Drawn by hand: egui's own button shifts a pixel or so under the pointer.
     let (fill, col) = if primary { (crate::text(), bg()) } else { (ink(26), crate::text()) };
@@ -6311,7 +6623,7 @@ fn menu_head(ui: &mut egui::Ui, w: f32, label: &str, note: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     ui.painter().text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), text());
     if !note.is_empty() {
-        ui.painter().text(pos2(r.right() - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, note, FontId::proportional(11.5), ORANGE);
+        ui.painter().text(pos2(r.right() - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, note, FontId::proportional(11.5), accent());
     }
 }
 
@@ -6325,7 +6637,7 @@ fn menu_pills(ui: &mut egui::Ui, w: f32, labels: &[&str], sel: usize, salt: &str
         let r = Rect::from_min_size(pos2(row.left() + 4.0 + cw * k as f32, row.top() + 3.0), vec2(cw - 4.0, 28.0));
         let resp = ui.interact(r, egui::Id::unique((salt, k)), Sense::click());
         let on = sel == k;
-        ui.painter().rect_filled(r, 14, if on { ORANGE } else if resp.hovered() { ink(22) } else { ink(9) });
+        ui.painter().rect_filled(r, 14, if on { accent() } else if resp.hovered() { ink(22) } else { ink(9) });
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -6351,9 +6663,9 @@ fn menu_switch(ui: &mut egui::Ui, w: f32, label: &str, on: &mut bool, salt: &str
     ui.painter().text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), text());
     let t = ui.ctx().animate_bool_with_time(resp.id.with("sw"), *on, 0.15);
     let sw = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(34.0, 18.0));
-    ui.painter().rect_filled(sw, 9, lerp_col(ink(40), ORANGE, t));
+    ui.painter().rect_filled(sw, 9, lerp_col(ink(40), accent(), t));
     // An outline, so it reads as a switch when off too.
-    ui.painter().rect_stroke(sw, 9, Stroke::new(1.0, lerp_col(ink(110), ORANGE, t)), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(sw, 9, Stroke::new(1.0, lerp_col(ink(110), accent(), t)), egui::StrokeKind::Inside);
     ui.painter().circle_filled(pos2(egui::lerp(sw.left() + 9.0..=sw.right() - 9.0, t), sw.center().y), 7.0, Color32::WHITE);
     if resp.clicked() {
         *on = !*on;
@@ -6540,7 +6852,7 @@ fn eq_bars(p: &egui::Painter, r: Rect, t: f64, moving: bool) {
     for k in 0..3 {
         let h = if moving { 0.35 + 0.65 * ((t * 7.0 + k as f64 * 1.7).sin() * 0.5 + 0.5) } else { 0.4 } as f32;
         let x = r.left() + k as f32 * 5.0;
-        p.rect_filled(Rect::from_min_max(pos2(x, r.bottom() - r.height() * h), pos2(x + 3.5, r.bottom())), 1, ORANGE);
+        p.rect_filled(Rect::from_min_max(pos2(x, r.bottom() - r.height() * h), pos2(x + 3.5, r.bottom())), 1, accent());
     }
 }
 
@@ -6708,10 +7020,10 @@ fn setup_style(ctx: &egui::Context) {
 fn set_visuals(ctx: &egui::Context) {
     let mut v = if light() { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = bg();
-    v.extreme_bg_color = if light() { Color32::WHITE } else { Color32::from_rgb(34, 34, 34) };
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(255, 85, 0, 110);
+    v.extreme_bg_color = if light() { Color32::WHITE } else { lerp_col(rgb(dark().menu), Color32::WHITE, 0.03) };
+    v.selection.bg_fill = accent_a(110);
     v.selection.stroke = Stroke::new(1.0, text());
-    v.text_cursor.stroke = Stroke::new(2.0, ORANGE);
+    v.text_cursor.stroke = Stroke::new(2.0, accent());
     v.widgets.inactive.corner_radius = CornerRadius::same(18);
     v.widgets.hovered.corner_radius = CornerRadius::same(18);
     v.widgets.active.corner_radius = CornerRadius::same(18);
