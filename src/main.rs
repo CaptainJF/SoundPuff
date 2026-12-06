@@ -289,6 +289,12 @@ struct App {
     discord: Option<discord::Presence>,
     discord_on: bool,
     discord_hide_paused: bool,
+    /// The mini player: on, its look (false: wide bar, true: square cover), kept on top,
+    /// and the big window's place to go back to (and whether it was maximized).
+    mini: bool,
+    mini_square: bool,
+    mini_pin: bool,
+    mini_back: Option<(Rect, bool)>,
     media_tried: bool,
     /// The sidebar folded to a rail of icons (ytm-rs's ☰), kept for the next launch.
     side_rail: bool,
@@ -460,6 +466,10 @@ impl App {
             discord: None,
             discord_on: prefs_get("discord").is_none_or(|v| v != "off"),
             discord_hide_paused: prefs_get("discord_hide_paused").is_some_and(|v| v == "on"),
+            mini: false,
+            mini_square: prefs_get("mini").is_some_and(|v| v == "square"),
+            mini_pin: true,
+            mini_back: None,
             media_tried: false,
             seek_on_start: None,
             bell_out: false,
@@ -3009,7 +3019,7 @@ impl App {
     fn save_prefs(&self) {
         let theme = ["system", "light", "dark"][self.theme.min(2)];
         let onoff = |b: bool| if b { "on" } else { "off" };
-        let _ = std::fs::write(prefs_path(), format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused)));
+        let _ = std::fs::write(prefs_path(), format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\nmini={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused), if self.mini_square { "square" } else { "wide" }));
     }
 
     fn settings_dialog(&mut self, ctx: &egui::Context) {
@@ -3047,6 +3057,18 @@ impl App {
             ui.add_space(2.0);
             changed |= background::toggle(ui, tl("Discord に表示する"), tl("再生中の曲を Discord のプロフィールに出します"), &mut self.discord_on, true);
             changed |= background::toggle(ui, tl("一時停止中は表示を消す"), tl("止めている間は Discord に何も出しません"), &mut self.discord_hide_paused, self.discord_on);
+            ui.add_space(18.0);
+            ui.label(RichText::new(tl("ミニプレイヤー")).size(14.0).color(dim()));
+            ui.add_space(6.0);
+            let (r, _) = ui.allocate_exact_size(vec2(420.0, 34.0), Sense::hover());
+            let mut mi = self.mini_square as usize;
+            if background::segmented(ui, r, &[tl("横長"), tl("正方形")], &mut mi, "set-mini") {
+                self.mini_square = mi == 1;
+                changed = true;
+                if self.mini {
+                    self.set_mini(ctx, true);
+                }
+            }
             ui.add_space(22.0);
             ui.horizontal(|ui| {
                 ui.add_space(420.0 - 90.0);
@@ -4784,6 +4806,179 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         });
     }
 
+    /// Into the mini player (or its other look, when already in it), or back to the big window.
+    fn set_mini(&mut self, ctx: &egui::Context, on: bool) {
+        use egui::ViewportCommand as V;
+        let size = if self.mini_square { vec2(220.0, 220.0) } else { vec2(360.0, 88.0) };
+        if on {
+            if self.fullscreen {
+                self.set_fullscreen(ctx, false);
+            }
+            if !self.mini {
+                let (outer, max) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().maximized.unwrap_or(false)));
+                self.mini_back = outer.map(|r| (r, max));
+                self.np_open = false;
+                if max {
+                    ctx.send_viewport_cmd(V::Maximized(false));
+                }
+            }
+            self.mini = true;
+            ctx.send_viewport_cmd(V::MinInnerSize(size));
+            ctx.send_viewport_cmd(V::InnerSize(size));
+            // Bottom right of the screen, above the taskbar, unless it was put somewhere.
+            let at = std::fs::read_to_string(prefs_path().with_file_name("mini_pos.txt")).ok().and_then(|v| {
+                let (x, y) = v.trim().split_once(',')?;
+                Some(pos2(x.parse().ok()?, y.parse().ok()?))
+            });
+            let mon = ctx.input(|i| i.viewport().monitor_size);
+            let at = at.or_else(|| mon.map(|m| pos2(m.x - size.x - 24.0, m.y - size.y - 72.0)));
+            // Kept on the screen (the other look may be bigger than where the last one was).
+            let at = at.map(|a| match mon {
+                Some(m) => pos2(a.x.clamp(0.0, (m.x - size.x).max(0.0)), a.y.clamp(0.0, (m.y - size.y - 48.0).max(0.0))),
+                None => a,
+            });
+            if let Some(at) = at {
+                ctx.send_viewport_cmd(V::OuterPosition(at));
+            }
+            ctx.send_viewport_cmd(V::WindowLevel(if self.mini_pin { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+        } else if self.mini {
+            self.mini = false;
+            if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
+                let _ = std::fs::write(prefs_path().with_file_name("mini_pos.txt"), format!("{},{}", r.left().round(), r.top().round()));
+            }
+            ctx.send_viewport_cmd(V::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(V::MinInnerSize(vec2(820.0, 520.0)));
+            match self.mini_back.take() {
+                Some((r, max)) => {
+                    ctx.send_viewport_cmd(V::InnerSize(r.size()));
+                    ctx.send_viewport_cmd(V::OuterPosition(r.min));
+                    if max {
+                        ctx.send_viewport_cmd(V::Maximized(true));
+                    }
+                }
+                None => ctx.send_viewport_cmd(V::InnerSize(vec2(1280.0, 800.0))),
+            }
+        }
+    }
+
+    /// The mini player: the cover, the song, previous / play / next, and pin, back and close.
+    fn mini_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let s = ctx.content_rect();
+        let p = ui.painter().clone();
+        let track = self.current.and_then(|i| self.queue.get(i)).cloned();
+        let tex = track.as_ref().and_then(|t| self.art(&ctx, &t.artwork));
+        let (pos, total) = match (&self.song, &track) {
+            (Some(sg), Some(t)) => (sg.position(), t.duration_ms as f64 / 1000.0),
+            _ => (0.0, 0.0),
+        };
+        let frac = if total > 0.0 { (pos / total).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        // Dragging anywhere moves it.
+        let drag = ui.interact(s, egui::Id::unique("mini-drag"), Sense::click_and_drag());
+        if drag.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            self.set_mini(&ctx, false);
+        }
+        let hover = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|m| s.contains(m));
+        let title = track.as_ref().map_or_else(|| tl("曲を選んでください").to_string(), |t| t.title.clone());
+        let artist = track.as_ref().map_or(String::new(), |t| t.artist.clone());
+        let playing = self.song.is_some() && !self.paused;
+        let btn = |ui: &mut egui::Ui, c: Pos2, r: f32, id: &str| ui.interact(Rect::from_center_size(c, Vec2::splat(r * 2.0)), egui::Id::unique(("mini", id)), Sense::click());
+        let fg_hov = |r: &egui::Response, base: Color32| if r.hovered() { Color32::WHITE } else { base };
+        let (prev_c, play_c, next_c, light);
+        if self.mini_square {
+            p.rect_filled(s, 0, shade(40));
+            draw_art_rounded(&p, s, tex.as_ref(), 0);
+            let band = Rect::from_min_max(pos2(s.left(), s.bottom() - 92.0), s.max);
+            p.rect_filled(band, 0, Color32::from_black_alpha(165));
+            emoji::text(&p, pos2(band.left() + 12.0, band.top() + 16.0), egui::Align2::LEFT_CENTER, elide(&title, s.width() - 24.0, 13.0), bold(13.0), Color32::WHITE);
+            emoji::text(&p, pos2(band.left() + 12.0, band.top() + 33.0), egui::Align2::LEFT_CENTER, elide(&artist, s.width() - 24.0, 11.5), FontId::proportional(11.5), Color32::from_gray(200));
+            let line = Rect::from_min_size(pos2(band.left() + 12.0, band.top() + 46.0), vec2(band.width() - 24.0, 3.0));
+            p.rect_filled(line, 2, Color32::from_white_alpha(60));
+            p.rect_filled(Rect::from_min_size(line.min, vec2(line.width() * frac, 3.0)), 2, ORANGE);
+            let cy = band.bottom() - 22.0;
+            prev_c = pos2(s.center().x - 44.0, cy);
+            play_c = pos2(s.center().x, cy);
+            next_c = pos2(s.center().x + 44.0, cy);
+            light = true;
+        } else {
+            p.rect_filled(s, 0, shade(60));
+            let art = Rect::from_min_size(s.min + vec2(12.0, 12.0), vec2(64.0, 64.0));
+            draw_art_rounded(&p, art, tex.as_ref(), 8);
+            let tx = art.right() + 12.0;
+            let tw = s.right() - tx - 66.0;
+            emoji::text(&p, pos2(tx, s.top() + 22.0), egui::Align2::LEFT_CENTER, elide(&title, tw, 14.0), bold(14.0), text());
+            emoji::text(&p, pos2(tx, s.top() + 40.0), egui::Align2::LEFT_CENTER, elide(&artist, s.right() - tx - 12.0, 12.0), FontId::proportional(12.0), dim());
+            let cy = s.top() + 64.0;
+            prev_c = pos2(tx + 10.0, cy);
+            play_c = pos2(tx + 44.0, cy);
+            next_c = pos2(tx + 78.0, cy);
+            p.rect_filled(Rect::from_min_size(pos2(s.left(), s.bottom() - 3.0), vec2(s.width(), 3.0)), 0, ink(24));
+            p.rect_filled(Rect::from_min_size(pos2(s.left(), s.bottom() - 3.0), vec2(s.width() * frac, 3.0)), 0, ORANGE);
+            light = false;
+        }
+        let base = if light { Color32::from_gray(225) } else { dim() };
+        let prev = btn(ui, prev_c, 14.0, "prev");
+        let play = btn(ui, play_c, 16.0, "play");
+        let next = btn(ui, next_c, 14.0, "next");
+        skip_icon(&p, prev_c, false, fg_hov(&prev, base));
+        skip_icon(&p, next_c, true, fg_hov(&next, base));
+        let disc = if light { Color32::WHITE } else { text() };
+        let on_disc = if light { Color32::from_gray(20) } else { bg() };
+        p.circle_filled(play_c, if play.hovered() { 15.0 } else { 14.0 }, disc);
+        if self.loading {
+            spinner_col(&p, play_c, ui.input(|i| i.time) as f32, on_disc);
+            ctx.request_repaint();
+        } else if playing {
+            p.rect_filled(Rect::from_center_size(play_c + vec2(-3.0, 0.0), vec2(3.0, 10.0)), 1, on_disc);
+            p.rect_filled(Rect::from_center_size(play_c + vec2(3.0, 0.0), vec2(3.0, 10.0)), 1, on_disc);
+        } else {
+            play_triangle(&p, play_c, 6.0, on_disc);
+        }
+        if prev.clicked() {
+            match &self.song {
+                Some(sg) if sg.position() > 3.0 => sg.seek(0.0),
+                _ => self.skip(&ctx, -1),
+            }
+        }
+        if next.clicked() {
+            self.skip(&ctx, 1);
+        }
+        if play.clicked() {
+            self.toggle_pause();
+        }
+        // Top right, while pointed at: pin (kept on top), back to the big window, close.
+        if hover || !self.mini_square {
+            let top_col = if light { Color32::from_gray(235) } else { dim() };
+            let y = s.top() + 14.0;
+            let xs = [s.right() - 62.0, s.right() - 38.0, s.right() - 14.0];
+            if light {
+                p.rect_filled(Rect::from_min_max(pos2(xs[0] - 14.0, s.top() + 2.0), pos2(s.right() - 2.0, y + 12.0)), 8, Color32::from_black_alpha(120));
+            }
+            let pin = btn(ui, pos2(xs[0], y), 10.0, "pin");
+            let back = btn(ui, pos2(xs[1], y), 10.0, "back");
+            let close = btn(ui, pos2(xs[2], y), 10.0, "close");
+            pin_icon(&p, pos2(xs[0], y), if self.mini_pin { ORANGE } else { fg_hov(&pin, top_col) });
+            expand_icon(&p, pos2(xs[1], y), fg_hov(&back, top_col));
+            let st = Stroke::new(1.3, fg_hov(&close, top_col));
+            let c = pos2(xs[2], y);
+            p.line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], st);
+            p.line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], st);
+            if pin.on_hover_text(tl("常に手前に表示")).clicked() {
+                self.mini_pin = !self.mini_pin;
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.mini_pin { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+            }
+            if back.on_hover_text(tl("元のウィンドウに戻す")).clicked() || close.clicked() {
+                self.set_mini(&ctx, false);
+            }
+        }
+        if playing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
     fn player_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
@@ -4964,7 +5159,13 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 self.view = View::Queue;
             }
         }
-        let vol = Rect::from_min_size(pos2(rect.right() - 186.0, cy - 2.0), vec2(90.0, 4.0));
+        let mini_c = pos2(rect.right() - 102.0, cy);
+        let mb = btn(ui, mini_c, 15.0, "mini-btn");
+        mini_icon(&p, mini_c, hov(&mb));
+        if mb.on_hover_text(tl("ミニプレイヤー")).clicked() {
+            self.set_mini(&ctx, true);
+        }
+        let vol = Rect::from_min_size(pos2(rect.right() - 222.0, cy - 2.0), vec2(90.0, 4.0));
         let vr = ui.interact(vol.expand2(vec2(4.0, 10.0)), ui.scope_id().with("vol"), Sense::click_and_drag());
         if let Some(m) = vr.interact_pointer_pos().filter(|_| vr.dragged() || vr.clicked()) {
             self.volume = ((m.x - vol.left()) / vol.width()).clamp(0.0, 1.0) as f64;
@@ -5252,6 +5453,10 @@ impl eframe::App for App {
                 self.skip(&ctx, 1);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if self.mini {
+            self.mini_ui(ui);
+            return;
         }
         self.background(&ctx);
         self.bg.dialog(&ctx);
@@ -5606,6 +5811,29 @@ fn bold(size: f32) -> FontId {
 fn pill_button(ui: &mut egui::Ui, text: &str, primary: bool) -> egui::Response {
     let (fill, col) = if primary { (crate::text(), bg()) } else { (ink(26), crate::text()) };
     ui.add(egui::Button::new(RichText::new(text).font(bold(13.5)).color(col)).fill(fill).stroke(Stroke::NONE).corner_radius(CornerRadius::same(16)).min_size(vec2(0.0, 32.0)))
+}
+
+/// A small window over a big one: the mini player's button.
+fn mini_icon(p: &egui::Painter, c: Pos2, col: Color32) {
+    let st = Stroke::new(1.4, col);
+    p.rect_stroke(Rect::from_center_size(c, vec2(16.0, 12.0)), 2.0, st, egui::StrokeKind::Middle);
+    p.rect_filled(Rect::from_min_size(c + vec2(0.5, 0.5), vec2(6.0, 4.5)), 1, col);
+}
+
+/// A pin, for "keep on top".
+fn pin_icon(p: &egui::Painter, c: Pos2, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    p.circle_stroke(c + vec2(0.0, -2.0), 3.0, st);
+    p.line_segment([c + vec2(0.0, 1.0), c + vec2(0.0, 6.0)], st);
+}
+
+/// Two corners out: back to the big window.
+fn expand_icon(p: &egui::Painter, c: Pos2, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    p.line_segment([c + vec2(1.0, -5.0), c + vec2(5.0, -5.0)], st);
+    p.line_segment([c + vec2(5.0, -5.0), c + vec2(5.0, -1.0)], st);
+    p.line_segment([c + vec2(-5.0, 1.0), c + vec2(-5.0, 5.0)], st);
+    p.line_segment([c + vec2(-5.0, 5.0), c + vec2(-1.0, 5.0)], st);
 }
 
 fn play_triangle(p: &egui::Painter, c: Pos2, s: f32, col: Color32) {
