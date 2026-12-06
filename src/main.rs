@@ -110,6 +110,8 @@ enum Msg {
     UpdateGo,
     UpdateFailed(String),
     Station(Vec<Track>),
+    /// Songs like the one with this id, for after the queue.
+    Related(u64, Vec<Track>),
     /// Play these, from this one.
     PlayList(Vec<Track>, usize),
 }
@@ -293,6 +295,20 @@ struct App {
     /// and the big window's place to go back to (and whether it was maximized).
     mini: bool,
     mini_square: bool,
+    /// Playback speed (index into SPEEDS), equalizer preset, crossfade (index into XFADES).
+    speed_i: usize,
+    eq_i: usize,
+    xfade_i: usize,
+    /// When the queue runs out, carry on with songs like the last one.
+    related_on: bool,
+    /// The comments' pictures under now playing's waveform.
+    wave_comments: bool,
+    /// Now playing's waveform seek bar (off: as before).
+    wave_on: bool,
+    /// The song related songs were last fetched for.
+    related_for: Option<u64>,
+    /// The next start fades in over this many seconds (a crossfade).
+    fade_next: Option<f64>,
     mini_pin: bool,
     mini_back: Option<(Rect, bool)>,
     media_tried: bool,
@@ -468,6 +484,14 @@ impl App {
             discord_hide_paused: prefs_get("discord_hide_paused").is_some_and(|v| v == "on"),
             mini: false,
             mini_square: prefs_get("mini").is_some_and(|v| v == "square"),
+            speed_i: prefs_get("speed").and_then(|v| v.parse().ok()).filter(|i| *i < SPEEDS.len()).unwrap_or(1),
+            eq_i: prefs_get("eq").and_then(|v| v.parse().ok()).filter(|i| *i < player::EQ_PRESETS.len()).unwrap_or(0),
+            xfade_i: prefs_get("xfade").and_then(|v| v.parse().ok()).filter(|i| *i < XFADES.len()).unwrap_or(0),
+            related_on: prefs_get("autoplay").is_none_or(|v| v == "on"),
+            wave_on: prefs_get("wave").is_some_and(|v| v == "on"),
+            wave_comments: prefs_get("wave_comments").is_none_or(|v| v == "on"),
+            related_for: None,
+            fade_next: None,
             mini_pin: true,
             mini_back: None,
             media_tried: false,
@@ -837,6 +861,7 @@ impl App {
         }
         self.current = Some(index);
         self.paused = false;
+        self.fade_next = None;
         self.epoch += 1;
         // Loaded ahead: start it now, no waiting.
         if let Some((_, song)) = self.prefetch.take_if(|(id, _)| *id == track.id) {
@@ -1120,6 +1145,16 @@ impl App {
                     self.queue = v;
                     self.play(ctx, at);
                 }
+                Msg::Related(id, v) => {
+                    if self.current.and_then(|i| self.queue.get(i)).is_some_and(|t| t.id == id) {
+                        let have: std::collections::HashSet<u64> = self.queue.iter().map(|t| t.id).collect();
+                        let add: Vec<Track> = v.into_iter().filter(|t| !have.contains(&t.id)).take(30).collect();
+                        if !add.is_empty() {
+                            self.queue.extend(add);
+                            self.toast = Some((tl("似た曲をキューに追加しました").into(), Instant::now()));
+                        }
+                    }
+                }
                 Msg::Station(v) => {
                     self.queue = v;
                     self.play(ctx, 0);
@@ -1190,7 +1225,12 @@ impl App {
                     if let Some(p) = &self.player {
                         p.set_volume(self.volume);
                         p.set_spatial(self.spatial);
-                        p.start(song.clone());
+                        p.set_speed(SPEEDS[self.speed_i]);
+                        p.set_eq(self.eq_i);
+                        match self.fade_next.take() {
+                            Some(secs) => p.crossfade(song.clone(), secs),
+                            None => p.start(song.clone()),
+                        }
                         if self.start_paused {
                             self.start_paused = false;
                             self.paused = true;
@@ -1266,6 +1306,41 @@ impl App {
                 self.toast = Some((tl("スリープタイマーで止めました").into(), Instant::now()));
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+        // Near the end of the queue: songs like the last one, to carry on with.
+        if self.related_on && self.repeat == 0 {
+            if let (Some(i), Some(song)) = (self.current, &self.song) {
+                let t = self.queue.get(i).cloned();
+                if let Some(t) = t.filter(|t| i + 1 >= self.queue.len() && self.related_for != Some(t.id) && song.position() > 5.0) {
+                    self.related_for = Some(t.id);
+                    let (api, tx, c, id) = (self.api.clone(), self.tx.clone(), ctx.clone(), t.id);
+                    std::thread::spawn(move || {
+                        if let Ok(v) = api.card_tracks(&Target::SystemUrn(format!("soundcloud:system-playlists:track-stations:{id}"))) {
+                            let _ = tx.send(Msg::Related(id, v));
+                            c.request_repaint();
+                        }
+                    });
+                }
+            }
+        }
+        // Crossfade: the next song starts fading in while this one fades out.
+        let secs = XFADES[self.xfade_i];
+        if secs > 0.0 && !self.loading && !self.paused && self.repeat != 2 && self.sleep != Some(SleepAt::SongEnd) {
+            if let (Some(i), Some(song)) = (self.current, &self.song) {
+                let total = self.queue.get(i).map_or(0.0, |t| t.duration_ms as f64 / 1000.0);
+                let left = (total - song.position()) / SPEEDS[self.speed_i];
+                let next_id = self.queue.get(i + 1).map(|t| t.id);
+                if total > secs * 3.0 && song.position() > secs && left <= secs && next_id.is_some() && self.prefetch.as_ref().map(|(id, _)| *id) == next_id {
+                    let (_, next) = self.prefetch.take().unwrap();
+                    self.song = None;
+                    self.current = Some(i + 1);
+                    self.epoch += 1;
+                    self.fade_next = Some(left.max(0.5));
+                    self.loading = true;
+                    let _ = self.tx.send(Msg::Loaded { index: i + 1, song: next, epoch: self.epoch });
+                    ctx.request_repaint();
+                }
             }
         }
         // Next song when this one ends (or stop there, for the sleep timer).
@@ -3019,7 +3094,7 @@ impl App {
     fn save_prefs(&self) {
         let theme = ["system", "light", "dark"][self.theme.min(2)];
         let onoff = |b: bool| if b { "on" } else { "off" };
-        let _ = std::fs::write(prefs_path(), format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\nmini={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused), if self.mini_square { "square" } else { "wide" }));
+        let _ = std::fs::write(prefs_path(), format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\nmini={}\nspeed={}\neq={}\nxfade={}\nautoplay={}\nwave_comments={}\nwave={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused), if self.mini_square { "square" } else { "wide" }, self.speed_i, self.eq_i, self.xfade_i, onoff(self.related_on), onoff(self.wave_comments), onoff(self.wave_on)));
     }
 
     fn settings_dialog(&mut self, ctx: &egui::Context) {
@@ -3033,6 +3108,9 @@ impl App {
         let resp = modal.show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new(tl("設定")).font(bold(22.0)).color(text()));
+            let max_h = (ctx.content_rect().height() - 190.0).max(200.0);
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+            ui.set_width(420.0);
             ui.add_space(18.0);
             ui.label(RichText::new(tl("テーマ")).size(14.0).color(dim()));
             ui.add_space(6.0);
@@ -3071,6 +3149,7 @@ impl App {
             }
             ui.add_space(10.0);
             self.mini_preview(ui);
+            });
             ui.add_space(22.0);
             // At the right edge, under the rows above.
             ui.allocate_ui_with_layout(vec2(420.0, 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3340,7 +3419,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
     /// The ⋯ menu: the song's first actions as icons, the sleep timer, then the rest.
     fn np_options(&mut self, ctx: &egui::Context, dots: Rect, t: &Track) {
         let screen = ctx.content_rect();
-        let w = 256.0;
+        let w = 300.0;
         let pos = pos2((dots.right() + 14.0 - w).min(screen.right() - w - 8.0), dots.bottom() + 8.0);
         let liked = self.liked.contains(&t.id);
         let reposted = self.reposted.contains(&t.id);
@@ -3418,6 +3497,38 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     }
                 }
                 ui.add_space(4.0);
+                divider(ui, iw);
+                // Sound: speed, equalizer, crossfade, and two switches.
+                let mut sound_changed = false;
+                let speed_name = match self.speed_i { 0 => tl("スロー"), 3 => tl("ナイトコア"), _ => "" };
+                menu_head(ui, iw, tl("再生速度"), speed_name);
+                if let Some(k) = menu_pills(ui, iw, &["0.8x", "1.0x", "1.1x", "1.25x", "1.5x"], self.speed_i, "np-speed") {
+                    self.speed_i = k;
+                    sound_changed = true;
+                }
+                menu_head(ui, iw, tl("イコライザー"), "");
+                if let Some(k) = menu_pills(ui, iw, &[tl("フラット"), tl("低音"), tl("ボーカル"), tl("高音"), tl("ドンシャリ")], self.eq_i, "np-eq") {
+                    self.eq_i = k;
+                    sound_changed = true;
+                }
+                menu_head(ui, iw, tl("クロスフェード"), "");
+                if let Some(k) = menu_pills(ui, iw, &[tl("オフ"), tl("3秒"), tl("6秒"), tl("10秒")], self.xfade_i, "np-xfade") {
+                    self.xfade_i = k;
+                    sound_changed = true;
+                }
+                ui.add_space(4.0);
+                sound_changed |= menu_switch(ui, iw, tl("似た曲を自動で流す"), &mut self.related_on, "np-related");
+                sound_changed |= menu_switch(ui, iw, tl("波形を表示"), &mut self.wave_on, "np-wave");
+                if self.wave_on {
+                    sound_changed |= menu_switch(ui, iw, tl("波形にコメントを表示"), &mut self.wave_comments, "np-wcom");
+                }
+                if sound_changed {
+                    if let Some(p) = &self.player {
+                        p.set_speed(SPEEDS[self.speed_i]);
+                        p.set_eq(self.eq_i);
+                    }
+                    self.save_prefs();
+                }
                 divider(ui, iw);
                 for (g, label) in [("⏭", tl("次に再生")), ("≡", tl("再生キューに追加")), ("◉", tl("ステーションを開始"))] {
                     if menu_row(ui, iw, g, label) {
@@ -4536,8 +4647,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let content = Rect::from_min_max(pos2(area.left() + 64.0, area.top() + 64.0), pos2(area.right() - 48.0, area.bottom() - 24.0));
         let list_w = (content.width() * 0.44).clamp(320.0, 620.0);
         let left = Rect::from_min_max(content.min, pos2(egui::lerp(content.right()..=content.right() - list_w - 56.0, side_on), content.bottom()));
-        let side = (left.height() - 100.0).min(left.width()).clamp(180.0, 600.0);
-        let block = side + 84.0;
+        let extra = if self.wave_on { 72.0 } else { 0.0 };
+        let side = (left.height() - 100.0 - extra).min(left.width()).clamp(180.0, 600.0);
+        let block = side + 84.0 + extra;
         let top = left.top() + ((left.height() - block) / 2.0).max(0.0);
         let art = Rect::from_min_size(pos2(left.center().x - side / 2.0, top), Vec2::splat(side));
         self.draw_viz(&ctx, &p, area, art);
@@ -4591,6 +4703,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             meta.push(tl("試聴のみ").into());
         }
         emoji::text(&p, pos2(art.left(), art.bottom() + 78.0), egui::Align2::LEFT_CENTER, meta.join("  ·  "), FontId::proportional(12.5), ink(140));
+        if self.wave_on {
+            self.np_wave(ui, &track, Rect::from_min_size(pos2(art.left(), art.bottom() + 100.0), vec2(side, 46.0)));
+        }
 
         let list = Rect::from_min_max(pos2(content.right() - list_w, content.top()), content.max);
         if side_on < 0.98 {
@@ -4620,6 +4735,103 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         });
         if let Some(i) = clicked {
             self.play(&ctx, i);
+        }
+    }
+
+    /// Now playing's seek bar as soundcloud.com's: the song's waveform, orange as far as it's
+    /// played, with the comments' pictures under it where they were left. Pointing at one shows
+    /// it; while it plays, the comment just passed pops up for a few seconds.
+    fn np_wave(&mut self, ui: &mut egui::Ui, track: &Track, wr: Rect) {
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().clone();
+        let dur = (track.duration_ms as f64 / 1000.0).max(1.0);
+        // This song's comments (the comments tab shares them).
+        if self.comments.as_ref().is_none_or(|(id, _, _)| *id != track.id) && !self.comments_loading {
+            self.load_comments(&ctx, track.id, None);
+        }
+        let resp = ui.interact(wr.expand2(vec2(0.0, 4.0)), ui.scope_id().with("np-wave"), Sense::click_and_drag());
+        let pos = self.song.as_ref().map_or(0.0, |s| s.position());
+        let mut frac = (self.seek_drag.unwrap_or(pos) / dur).clamp(0.0, 1.0) as f32;
+        if let Some(m) = resp.interact_pointer_pos() {
+            let f = ((m.x - wr.left()) / wr.width()).clamp(0.0, 1.0);
+            if resp.dragged() {
+                self.seek_drag = Some(f as f64 * dur);
+                frac = f;
+            }
+            if resp.clicked() || resp.drag_stopped() {
+                self.seek_drag = None;
+                if let Some(sg) = &self.song {
+                    sg.seek(f as f64 * dur);
+                }
+                frac = f;
+            }
+        }
+        if resp.hovered() || resp.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let mid = wr.top() + wr.height() * 0.7;
+        let data = track.waveform.clone().and_then(|u| self.wave(&ctx, &u));
+        let n = (wr.width() / 3.0) as usize;
+        let hover_f = resp.hover_pos().map(|m| ((m.x - wr.left()) / wr.width()).clamp(0.0, 1.0));
+        for k in 0..n {
+            let x = wr.left() + k as f32 * 3.0;
+            let v = data.as_ref().map_or(0.08, |d| d[(k * d.len() / n.max(1)).min(d.len() - 1)]).max(0.04);
+            let kf = k as f32 / n as f32;
+            let on = kf < frac;
+            let lit = hover_f.is_some_and(|h| kf < h && !on);
+            let col = if on { ORANGE } else if lit { ink(200) } else { ink(120) };
+            let refl = if on { Color32::from_rgba_unmultiplied(255, 85, 0, 90) } else { ink(45) };
+            p.rect_filled(Rect::from_min_max(pos2(x, mid - v * (mid - wr.top())), pos2(x + 2.0, mid)), 0, col);
+            p.rect_filled(Rect::from_min_max(pos2(x, mid + 1.0), pos2(x + 2.0, mid + 1.0 + v * (wr.bottom() - mid))), 0, refl);
+        }
+        emoji::text(&p, pos2(wr.left(), wr.bottom() + 30.0), egui::Align2::LEFT_CENTER, fmt_time(frac as f64 * dur), FontId::proportional(11.5), dim());
+        emoji::text(&p, pos2(wr.right(), wr.bottom() + 30.0), egui::Align2::RIGHT_CENTER, fmt_time(dur), FontId::proportional(11.5), dim());
+        // The comments' pictures along the bottom edge.
+        let list: Vec<api::Comment> = match &self.comments {
+            _ if !self.wave_comments => Vec::new(),
+            Some((id, l, _)) if *id == track.id => l.iter().filter(|c| c.at_ms.is_some()).cloned().collect(),
+            _ => Vec::new(),
+        };
+        let y = wr.bottom() + 8.0;
+        let mut shown: Option<(f32, api::Comment)> = None;
+        let pointer = resp.hover_pos().or_else(|| ui.input(|i| i.pointer.hover_pos()));
+        for c in &list {
+            let x = wr.left() + (c.at_ms.unwrap_or(0) as f64 / 1000.0 / dur).clamp(0.0, 1.0) as f32 * wr.width();
+            let r = Rect::from_center_size(pos2(x, y), Vec2::splat(14.0));
+            let tex = self.art(&ctx, &c.avatar);
+            draw_art_rounded(&p, r, tex.as_ref(), 7);
+            if pointer.is_some_and(|m| r.expand(2.0).contains(m)) {
+                shown = Some((x, c.clone()));
+            }
+        }
+        // Playing: the comment just passed, for 3 s.
+        if shown.is_none() && !self.paused {
+            if let Some(c) = list.iter().filter(|c| {
+                let at = c.at_ms.unwrap_or(0) as f64 / 1000.0;
+                at <= pos && pos - at < 3.0
+            }).max_by_key(|c| c.at_ms) {
+                let x = wr.left() + (c.at_ms.unwrap_or(0) as f64 / 1000.0 / dur).clamp(0.0, 1.0) as f32 * wr.width();
+                shown = Some((x, c.clone()));
+            }
+        }
+        // As soundcloud.com: a line up from the picture, and "name  comment" on one line beside it.
+        if let Some((x, c)) = shown {
+            let over = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("np-wave-tip")));
+            over.rect_filled(Rect::from_min_max(pos2(x - 0.5, wr.top()), pos2(x + 0.5, y - 7.0)), 0, Color32::from_white_alpha(150));
+            let body: String = c.body.split_whitespace().collect::<Vec<_>>().join(" ");
+            let name_w = emoji::width(&over, &c.user, bold(12.0)).min(160.0);
+            let body = elide(&body, 340.0, 12.5);
+            let body_w = emoji::width(&over, &body, FontId::proportional(12.5));
+            let w = name_w + body_w + 20.0;
+            let left = if x + 10.0 + w <= wr.right() + 60.0 { x + 10.0 } else { x - 10.0 - w };
+            let cy = y;
+            let band = Rect::from_min_size(pos2(left - 4.0, cy - 10.0), vec2(w + 8.0, 20.0));
+            over.rect_filled(band, 3, Color32::from_black_alpha(150));
+            emoji::text(&over, pos2(left + 2.0, cy), egui::Align2::LEFT_CENTER, elide(&c.user, 160.0, 12.0), bold(12.0), ORANGE);
+            emoji::text(&over, pos2(left + 2.0 + name_w + 10.0, cy), egui::Align2::LEFT_CENTER, body, FontId::proportional(12.5), Color32::WHITE);
+        }
+        if !list.is_empty() && !self.paused {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
 
@@ -6075,6 +6287,65 @@ fn prefs_path() -> std::path::PathBuf {
 }
 
 /// A `key=value` line of appearance.txt.
+/// A menu section's name, with a note at the right.
+fn menu_head(ui: &mut egui::Ui, w: f32, label: &str, note: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+    ui.painter().text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), text());
+    if !note.is_empty() {
+        ui.painter().text(pos2(r.right() - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, note, FontId::proportional(11.5), ORANGE);
+    }
+}
+
+/// A row of choices as pills (as the visualizer's); the one picked, if one was.
+fn menu_pills(ui: &mut egui::Ui, w: f32, labels: &[&str], sel: usize, salt: &str) -> Option<usize> {
+    let (row, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+    let n = labels.len() as f32;
+    let cw = (row.width() - 8.0) / n;
+    let mut out = None;
+    for (k, l) in labels.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(row.left() + 4.0 + cw * k as f32, row.top() + 3.0), vec2(cw - 4.0, 28.0));
+        let resp = ui.interact(r, egui::Id::unique((salt, k)), Sense::click());
+        let on = sel == k;
+        ui.painter().rect_filled(r, 14, if on { ORANGE } else if resp.hovered() { ink(22) } else { ink(9) });
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let room = r.width() - 8.0;
+        let full = ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(12.0), text()).size().x;
+        let size = if full > room { (12.0 * room / full).max(9.0) } else { 12.0 };
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *l, FontId::proportional(size), if on { Color32::WHITE } else { text() });
+        if resp.clicked() && !on {
+            out = Some(k);
+        }
+    }
+    out
+}
+
+/// A menu row with a switch at the right; true when flipped.
+fn menu_switch(ui: &mut egui::Ui, w: f32, label: &str, on: &mut bool, salt: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+    let _ = salt;
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 8, ink(14));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), text());
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("sw"), *on, 0.15);
+    let sw = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(34.0, 18.0));
+    ui.painter().rect_filled(sw, 9, lerp_col(ink(40), ORANGE, t));
+    ui.painter().circle_filled(pos2(egui::lerp(sw.left() + 9.0..=sw.right() - 9.0, t), sw.center().y), 7.0, Color32::WHITE);
+    if resp.clicked() {
+        *on = !*on;
+        return true;
+    }
+    false
+}
+
+/// Playback speeds (the pitch goes with them, as nightcore).
+const SPEEDS: [f64; 5] = [0.8, 1.0, 1.1, 1.25, 1.5];
+/// Crossfade lengths (seconds; 0: off).
+const XFADES: [f64; 4] = [0.0, 3.0, 6.0, 10.0];
+
 fn prefs_get(key: &str) -> Option<String> {
     let s = std::fs::read_to_string(prefs_path()).ok()?;
     s.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()))

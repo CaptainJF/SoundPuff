@@ -5,6 +5,26 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.12
+
+日本語
+- 再生画面の「…」メニューに、再生速度（スロー〜ナイトコア）とイコライザーを追加しました
+- 曲と曲をなめらかにつなぐクロスフェードを追加しました（3・6・10秒）
+- キューの最後まで来たら、似た曲を自動で流せるようにしました
+- 再生画面に波形のシークバーを出せるようにしました。コメントがその時間の位置に表示されます（メニューでオン・オフ）
+
+English
+- Added playback speed (slow to nightcore) and an equalizer to the "…" menu in the player
+- Added crossfade between songs (3, 6 or 10 seconds)
+- When the queue ends, similar songs can keep playing
+- The player can show a waveform seek bar with comments at their times (on or off in the menu)
+
+한국어
+- 재생 화면의 "…" 메뉴에 재생 속도(슬로우~나이트코어)와 이퀄라이저를 추가했습니다
+- 곡과 곡을 부드럽게 잇는 크로스페이드를 추가했습니다 (3·6·10초)
+- 대기열이 끝나면 비슷한 곡을 자동으로 재생할 수 있습니다
+- 재생 화면에 파형 탐색 바를 표시할 수 있고, 댓글이 해당 시간 위치에 나옵니다 (메뉴에서 켜기·끄기)
+
 ## v0.1.11
 
 日本語

@@ -223,7 +223,71 @@ impl Song {
     }
 }
 
-/// What the output device reads: the song's buffer from `pos`, silence while it waits.
+/// Sound settings shared with every song's reader: playback speed (pitch goes with it, as
+/// nightcore) and the equalizer preset.
+pub struct Fx {
+    speed: AtomicU64,
+    eq: AtomicUsize,
+}
+
+impl Fx {
+    pub fn speed(&self) -> f64 {
+        f64::from_bits(self.speed.load(Ordering::Relaxed))
+    }
+}
+
+/// The equalizer presets: (low shelf at 100 Hz, peak at 2.5 kHz, high shelf at 8 kHz), in dB.
+pub const EQ_PRESETS: [[f32; 3]; 5] = [[0.0, 0.0, 0.0], [7.0, 0.0, -1.0], [-2.0, 4.0, 1.5], [-1.0, 0.0, 6.0], [4.0, -2.0, 4.0]];
+
+/// One biquad (RBJ cookbook), state per channel.
+#[derive(Clone)]
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+    z: Vec<[f32; 4]>,
+}
+
+impl Biquad {
+    /// kind 0: low shelf, 1: peak, 2: high shelf.
+    fn new(kind: u8, f0: f32, db: f32, rate: u32, ch: usize) -> Self {
+        let a = 10f32.powf(db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * f0 / rate as f32;
+        let (cs, sn) = (w0.cos(), w0.sin());
+        let (b0, b1, b2, a0, a1, a2);
+        match kind {
+            1 => {
+                let alpha = sn / (2.0 * 1.0);
+                b0 = 1.0 + alpha * a;
+                b1 = -2.0 * cs;
+                b2 = 1.0 - alpha * a;
+                a0 = 1.0 + alpha / a;
+                a1 = -2.0 * cs;
+                a2 = 1.0 - alpha / a;
+            }
+            _ => {
+                let alpha = sn / 2.0 * std::f32::consts::SQRT_2;
+                let sq = 2.0 * a.sqrt() * alpha;
+                let k = if kind == 0 { 1.0 } else { -1.0 };
+                b0 = a * ((a + 1.0) - k * (a - 1.0) * cs + sq);
+                b1 = k * 2.0 * a * ((a - 1.0) - k * (a + 1.0) * cs);
+                b2 = a * ((a + 1.0) - k * (a - 1.0) * cs - sq);
+                a0 = (a + 1.0) + k * (a - 1.0) * cs + sq;
+                a1 = -k * 2.0 * ((a - 1.0) + k * (a + 1.0) * cs);
+                a2 = (a + 1.0) + k * (a - 1.0) * cs - sq;
+            }
+        }
+        Self { b: [b0 / a0, b1 / a0, b2 / a0], a: [a1 / a0, a2 / a0], z: vec![[0.0; 4]; ch] }
+    }
+    fn run(&mut self, x: f32, c: usize) -> f32 {
+        let z = &mut self.z[c];
+        let y = self.b[0] * x + self.b[1] * z[0] + self.b[2] * z[1] - self.a[0] * z[2] - self.a[1] * z[3];
+        *z = [x, z[0], y, z[2]];
+        y
+    }
+}
+
+/// What the output device reads: the song's buffer from `pos` (silence while it waits), at
+/// the chosen speed, through the equalizer, faded in or out for a crossfade.
 struct Reader {
     song: Arc<Song>,
     chunk: Vec<f32>,
@@ -231,36 +295,150 @@ struct Reader {
     volume: Arc<AtomicU64>,
     spatial_on: Arc<std::sync::atomic::AtomicBool>,
     spatial: Option<crate::spatial::Spatial>,
+    fx: Arc<Fx>,
+    /// Source frames not yet played (interleaved) and where in them it plays (frames).
+    src: Vec<f32>,
+    sp: f64,
+    eq: (usize, Vec<Biquad>),
+    /// Fading in: (frames left, frames in all).
+    fade_in: (usize, usize),
+    /// Asked to fade out over this many frames (0: not); then (left, all).
+    fade_req: Arc<AtomicUsize>,
+    fade_out: Option<(usize, usize)>,
+}
+
+impl Reader {
+    /// Adds the next stretch of the song, as it is stored, to `src` (false once it has all played).
+    fn raw(&mut self) -> bool {
+        if self.song.cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let p = self.song.pos.load(Ordering::Relaxed);
+        let w = self.song.win.lock().unwrap();
+        let (base, len) = (w.base, w.buf.len());
+        if p >= base && p < base + len {
+            let end = (p + 2048).min(base + len);
+            self.src.extend(w.buf.range(p - base..end - base));
+            drop(w);
+            // Only if no seek happened meanwhile.
+            let _ = self.song.pos.compare_exchange(p, end, Ordering::Relaxed, Ordering::Relaxed);
+            true
+        } else {
+            let finished = w.finished && p >= base + len;
+            drop(w);
+            if finished {
+                return false;
+            }
+            let n = self.src.len() + 256 * self.song.channels as usize;
+            self.src.resize(n, 0.0);
+            true
+        }
+    }
+
+    /// Fills `chunk` with the next 512 frames (fewer at the very end); false when there's none.
+    fn fill(&mut self) -> bool {
+        let ch = self.song.channels.max(1) as usize;
+        let speed = self.fx.speed().clamp(0.5, 2.0);
+        self.chunk.clear();
+        // 1.0x: frames straight through, no interpolation.
+        if speed == 1.0 && self.sp.fract() == 0.0 {
+            let i = self.sp as usize;
+            let cut = (i * ch).min(self.src.len());
+            self.src.drain(..cut);
+            self.sp = 0.0;
+            while self.src.len() < 512 * ch {
+                if !self.raw() {
+                    break;
+                }
+            }
+            let n = self.src.len().min(512 * ch);
+            self.chunk.extend(self.src.drain(..n));
+        } else {
+        'out: for _ in 0..512 {
+            let mut i = self.sp as usize;
+            while (i + 1) * ch >= self.src.len() {
+                // Keep from the frame it's at; fetch more.
+                let cut = (i * ch).min(self.src.len());
+                self.src.drain(..cut);
+                self.sp -= (cut / ch) as f64;
+                i = self.sp as usize;
+                if !self.raw() {
+                    break 'out;
+                }
+            }
+            let f = (self.sp - i as f64) as f32;
+            for c in 0..ch {
+                let a = self.src[i * ch + c];
+                let b = self.src[(i + 1) * ch + c];
+                self.chunk.push(a + (b - a) * f);
+            }
+            self.sp += speed;
+        }
+        }
+        if self.chunk.is_empty() {
+            return false;
+        }
+        // The equalizer (filters made again when the preset changes).
+        let preset = self.fx.eq.load(Ordering::Relaxed).min(EQ_PRESETS.len() - 1);
+        if self.eq.0 != preset || self.eq.1.is_empty() {
+            let g = EQ_PRESETS[preset];
+            let rate = self.song.rate;
+            self.eq = (preset, vec![Biquad::new(0, 100.0, g[0], rate, ch), Biquad::new(1, 2500.0, g[1], rate, ch), Biquad::new(2, 8000.0, g[2], rate, ch)]);
+        }
+        if preset != 0 {
+            // A little headroom so boosts don't clip.
+            let pre = 10f32.powf(-EQ_PRESETS[preset].iter().cloned().fold(0.0, f32::max) / 2.0 / 20.0);
+            for (k, x) in self.chunk.iter_mut().enumerate() {
+                let c = k % ch;
+                let mut y = *x * pre;
+                for f in &mut self.eq.1 {
+                    y = f.run(y, c);
+                }
+                *x = y;
+            }
+        }
+        if let Some(sp) = &mut self.spatial {
+            let on = self.spatial_on.load(Ordering::Relaxed);
+            sp.process(on, &mut self.chunk);
+        }
+        // Crossfade: equal-power curves.
+        let want = self.fade_req.load(Ordering::Relaxed);
+        if want > 0 && self.fade_out.is_none() {
+            self.fade_out = Some((want, want));
+        }
+        if self.fade_in.0 > 0 || self.fade_out.is_some() {
+            for fr in self.chunk.chunks_mut(ch) {
+                let mut g = 1.0;
+                if self.fade_in.0 > 0 {
+                    let t = 1.0 - self.fade_in.0 as f32 / self.fade_in.1 as f32;
+                    g *= (t * std::f32::consts::FRAC_PI_2).sin();
+                    self.fade_in.0 -= 1;
+                }
+                if let Some((left, all)) = &mut self.fade_out {
+                    let t = *left as f32 / *all as f32;
+                    g *= (t * std::f32::consts::FRAC_PI_2).sin();
+                    *left = left.saturating_sub(1);
+                }
+                for x in fr {
+                    *x *= g;
+                }
+            }
+        }
+        true
+    }
 }
 
 impl Iterator for Reader {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         if self.at >= self.chunk.len() {
-            if self.song.cancel.load(Ordering::Relaxed) {
+            if self.fade_out.is_some_and(|(left, _)| left == 0) {
+                // Faded out: let the next song have the stage.
+                self.song.cancel.store(true, Ordering::Relaxed);
                 return None;
             }
-            let p = self.song.pos.load(Ordering::Relaxed);
-            let w = self.song.win.lock().unwrap();
-            self.chunk.clear();
-            let (base, len) = (w.base, w.buf.len());
-            if p >= base && p < base + len {
-                let end = (p + 2048).min(base + len);
-                self.chunk.extend(w.buf.range(p - base..end - base));
-                drop(w);
-                // Only if no seek happened meanwhile.
-                let _ = self.song.pos.compare_exchange(p, end, Ordering::Relaxed, Ordering::Relaxed);
-            } else {
-                let finished = w.finished && p >= base + len;
-                drop(w);
-                if finished {
-                    return None;
-                }
-                self.chunk.resize(256 * self.song.channels as usize, 0.0);
-            }
-            if let Some(sp) = &mut self.spatial {
-                let on = self.spatial_on.load(Ordering::Relaxed);
-                sp.process(on, &mut self.chunk);
+            if !self.fill() {
+                return None;
             }
             self.at = 0;
         }
@@ -288,37 +466,96 @@ impl rodio::Source for Reader {
 
 pub struct Player {
     _sink: rodio::MixerDeviceSink,
-    player: rodio::Player,
+    /// Two, so the next song can start while the last one fades out.
+    players: [rodio::Player; 2],
+    cur: AtomicUsize,
+    /// The song playing now's fade-out handle.
+    fade: Mutex<Arc<AtomicUsize>>,
     pub volume: Arc<AtomicU64>,
     /// Spatial sound (headphones), on or off.
     pub spatial: Arc<std::sync::atomic::AtomicBool>,
+    pub fx: Arc<Fx>,
 }
 
 impl Player {
     pub fn new() -> Result<Self> {
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink()?;
         sink.log_on_drop(false);
-        let player = rodio::Player::connect_new(sink.mixer());
-        Ok(Self { _sink: sink, player, volume: Arc::new(AtomicU64::new(0.8f64.to_bits())), spatial: Default::default() })
+        let players = [rodio::Player::connect_new(sink.mixer()), rodio::Player::connect_new(sink.mixer())];
+        Ok(Self {
+            _sink: sink,
+            players,
+            cur: AtomicUsize::new(0),
+            fade: Mutex::new(Default::default()),
+            volume: Arc::new(AtomicU64::new(0.8f64.to_bits())),
+            spatial: Default::default(),
+            fx: Arc::new(Fx { speed: AtomicU64::new(1.0f64.to_bits()), eq: AtomicUsize::new(0) }),
+        })
+    }
+
+    fn reader(&self, song: Arc<Song>, fade_in_secs: f64) -> Reader {
+        let spatial = (song.channels == 2).then(|| crate::spatial::Spatial::new(song.rate));
+        let fi = (fade_in_secs * song.rate as f64) as usize;
+        let fade_req: Arc<AtomicUsize> = Default::default();
+        *self.fade.lock().unwrap() = fade_req.clone();
+        Reader {
+            song,
+            chunk: Vec::new(),
+            at: 0,
+            volume: self.volume.clone(),
+            spatial_on: self.spatial.clone(),
+            spatial,
+            fx: self.fx.clone(),
+            src: Vec::new(),
+            sp: 0.0,
+            eq: (0, Vec::new()),
+            fade_in: (fi, fi.max(1)),
+            fade_req,
+            fade_out: None,
+        }
     }
 
     pub fn start(&self, song: Arc<Song>) {
-        self.player.clear();
-        let spatial = (song.channels == 2).then(|| crate::spatial::Spatial::new(song.rate));
-        self.player.append(Reader { song, chunk: Vec::new(), at: 0, volume: self.volume.clone(), spatial_on: self.spatial.clone(), spatial });
-        self.player.play();
+        for p in &self.players {
+            p.clear();
+        }
+        let r = self.reader(song, 0.0);
+        let p = &self.players[self.cur.load(Ordering::Relaxed)];
+        p.append(r);
+        p.play();
+    }
+    /// Starts `song` fading in over `secs` while the one playing fades out.
+    pub fn crossfade(&self, song: Arc<Song>, secs: f64) {
+        let rate = song.rate as f64;
+        self.fade.lock().unwrap().store(((secs * rate) as usize).max(1), Ordering::Relaxed);
+        let n = 1 - self.cur.load(Ordering::Relaxed);
+        self.cur.store(n, Ordering::Relaxed);
+        let r = self.reader(song, secs);
+        self.players[n].clear();
+        self.players[n].append(r);
+        self.players[n].play();
     }
     pub fn set_paused(&self, paused: bool) {
-        if paused { self.player.pause() } else { self.player.play() }
+        for p in &self.players {
+            if paused { p.pause() } else { p.play() }
+        }
     }
     pub fn stop(&self) {
-        self.player.clear();
+        for p in &self.players {
+            p.clear();
+        }
     }
     pub fn set_spatial(&self, on: bool) {
         self.spatial.store(on, Ordering::Relaxed);
     }
     pub fn set_volume(&self, v: f64) {
         self.volume.store(v.to_bits(), Ordering::Relaxed);
+    }
+    pub fn set_speed(&self, v: f64) {
+        self.fx.speed.store(v.to_bits(), Ordering::Relaxed);
+    }
+    pub fn set_eq(&self, preset: usize) {
+        self.fx.eq.store(preset, Ordering::Relaxed);
     }
 }
 
