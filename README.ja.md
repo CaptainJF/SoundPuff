@@ -40,7 +40,7 @@
 
 ダウンロードから基本の使い方まで、約40秒で紹介します（音声つき）。
 
-<a href="docs/video/soundpuff_ja.mp4"><img src="docs/video/thumb_ja.png" alt="使い方動画" width="640"></a>
+https://github.com/user-attachments/assets/c531e0e2-8bde-4ed7-a8ac-f7371883e952
 
 ## インストール
 

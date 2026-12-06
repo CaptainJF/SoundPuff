@@ -40,7 +40,7 @@
 
 다운로드부터 기본 사용법까지 약 40초로 소개합니다 (음성 포함).
 
-<a href="docs/video/soundpuff_ko.mp4"><img src="docs/video/thumb_ko.png" alt="사용법 영상" width="640"></a>
+https://github.com/user-attachments/assets/23280f67-3c8a-47ef-9932-7c2c86df0b4a
 
 ## 설치
 

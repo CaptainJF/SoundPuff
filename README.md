@@ -40,7 +40,7 @@
 
 Download, install and the basics in 40 seconds (with narration).
 
-<a href="docs/video/soundpuff_en.mp4"><img src="docs/video/thumb_en.png" alt="How-to video" width="640"></a>
+https://github.com/user-attachments/assets/5c1717cc-eb27-4e09-8958-8314767ff66d
 
 ## Install
 
