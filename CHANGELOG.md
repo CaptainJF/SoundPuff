@@ -5,6 +5,26 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.11
+
+日本語
+- ミニプレイヤーを追加しました（横長・正方形を設定で選べます。常に手前に表示できます）
+- 概要欄やコメントの @メンションとリンクを押せるようにしました（SoundCloud のリンクはアプリ内で開きます）
+- ジャケット画像を高画質にしました
+- ボタンにカーソルを合わせたときに動いてしまう問題と、設定の文字がはみ出る問題を直しました
+
+English
+- Added a mini player (wide or square, chosen in settings, can stay on top)
+- @mentions and links in descriptions and comments can be clicked (SoundCloud links open in the app)
+- Covers are shown in higher quality
+- Fixed buttons moving under the pointer and labels overflowing in settings
+
+한국어
+- 미니 플레이어를 추가했습니다 (가로형·정사각형을 설정에서 선택, 항상 위에 표시 가능)
+- 설명란과 댓글의 @멘션과 링크를 누를 수 있습니다 (SoundCloud 링크는 앱 안에서 열립니다)
+- 앨범 커버를 고화질로 표시합니다
+- 버튼에 커서를 올리면 움직이는 문제와 설정의 글자가 넘치는 문제를 고쳤습니다
+
 ## v0.1.10
 
 日本語
