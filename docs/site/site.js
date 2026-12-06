@@ -7,7 +7,7 @@
   };
   const T = {
     en: {
-      nav_features: "Features", nav_tour: "Tour", nav_demo: "Demo", k_dc: "Community", h_dc: "Chat with us on Discord.", s_dc: "Questions, bug reports and ideas go through the server's tickets. There are 日本語, English and 한국어 channels.", dc_online: "online", dc_join: "Join", st_dl: "Total downloads", st_dl_u: "", k_demo: "Try it", h_demo: "Comments, right on the waveform.", s_demo: "Press play or click the waveform. Just like the app, comments show up at the time they were posted.", nav_video: "How to", nav_faq: "FAQ", nav_dl: "Download",
+      nav_features: "Features", nav_tour: "Tour", nav_demo: "Demo", h_get: "Get SoundPuff", get_free: "Free", zip_t: "Portable", zip_s: "Windows · no install", get_note: "Every version updates itself from inside the app.", term_t: "Check your download (PowerShell)", copy: "Copy", copied: "Copied!", term_p: "If the value matches SHA256SUMS.txt in the release, it's the real file.", k_dc: "Community", h_dc: "Chat with us on Discord.", s_dc: "Questions, bug reports and ideas go through the server's tickets. There are 日本語, English and 한국어 channels.", dc_online: "online", dc_join: "Join", st_dl: "Total downloads", st_dl_u: "", k_demo: "Try it", h_demo: "Comments, right on the waveform.", s_demo: "Press play or click the waveform. Just like the app, comments show up at the time they were posted.", nav_video: "How to", nav_faq: "FAQ", nav_dl: "Download",
       badge: "out now", notes: "What's new →",
       h1a: "SoundCloud,", h1b: "without the browser.",
       lead: "SoundPuff is a light SoundCloud app for Windows and Mac, written in Rust. Visualizers, waveform comments, a mini player, and any background you like.",
@@ -41,7 +41,7 @@
       foot: "An unofficial app, not affiliated with SoundCloud.",
     },
     ko: {
-      nav_features: "기능", nav_tour: "화면", nav_demo: "데모", k_dc: "커뮤니티", h_dc: "Discord에서 이야기해요.", s_dc: "질문·버그 제보·요청은 서버의 티켓으로. 日本語·English·한국어 채널이 있습니다.", dc_online: "명 온라인", dc_join: "참가하기", st_dl: "총 다운로드 수", st_dl_u: "회", k_demo: "직접 해 보기", h_demo: "파형 위로, 댓글이 흐른다.", s_demo: "재생을 누르거나 파형을 클릭해 보세요. 앱과 똑같이, 댓글이 달린 시간에 나타납니다.", nav_video: "사용법", nav_faq: "자주 묻는 질문", nav_dl: "다운로드",
+      nav_features: "기능", nav_tour: "화면", nav_demo: "데모", h_get: "SoundPuff 받기", get_free: "무료", zip_t: "포터블", zip_s: "Windows · 설치 없음", get_note: "어느 버전이든 앱 안에서 자동으로 업데이트됩니다.", term_t: "받은 파일 확인하기 (PowerShell)", copy: "복사", copied: "복사됨!", term_p: "표시된 값이 릴리스의 SHA256SUMS.txt와 같으면 정품입니다.", k_dc: "커뮤니티", h_dc: "Discord에서 이야기해요.", s_dc: "질문·버그 제보·요청은 서버의 티켓으로. 日本語·English·한국어 채널이 있습니다.", dc_online: "명 온라인", dc_join: "참가하기", st_dl: "총 다운로드 수", st_dl_u: "회", k_demo: "직접 해 보기", h_demo: "파형 위로, 댓글이 흐른다.", s_demo: "재생을 누르거나 파형을 클릭해 보세요. 앱과 똑같이, 댓글이 달린 시간에 나타납니다.", nav_video: "사용법", nav_faq: "자주 묻는 질문", nav_dl: "다운로드",
       badge: "공개 중", notes: "업데이트 내용 →",
       h1a: "SoundCloud를,", h1b: "브라우저 없이.",
       lead: "SoundPuff는 Rust로 만든 Windows·Mac용 가벼운 SoundCloud 앱입니다. 비주얼라이저, 파형 댓글, 미니 플레이어, 원하는 배경까지.",
@@ -75,7 +75,7 @@
       foot: "SoundCloud와 무관한 비공식 앱입니다.",
     },
   };
-  T.ja = { dl_mac: "Mac 版をダウンロード", other_win: "Windows 版はこちら" };
+  T.ja = { dl_mac: "Mac 版をダウンロード", other_win: "Windows 版はこちら", copied: "コピーしました" };
   document.querySelectorAll("[data-t]").forEach((el) => {
     if (!(el.dataset.t in T.ja)) T.ja[el.dataset.t] = el.textContent;
   });
@@ -142,17 +142,25 @@
     document.getElementById("ver").href = rel.html_url;
     const find = (re) => (rel.assets || []).find((a) => re.test(a.name));
     const win = find(/setup.*\.exe$/i), mac = find(/macos.*\.zip$/i), zip = find(/^SoundPuff\.zip$/i);
+    const mb = (a) => (a.size / 1048576).toFixed(1) + " MB";
+    document.getElementById("get-ver").textContent = rel.tag_name;
+    document.getElementById("get-date").textContent = new Date(rel.published_at).toLocaleDateString(lang === "ko" ? "ko-KR" : lang === "en" ? "en-US" : "ja-JP", { year: "numeric", month: "long", day: "numeric" });
     if (win) {
       document.getElementById("dl-win").href = win.browser_download_url;
-      document.getElementById("win-name").textContent = win.name;
+      document.getElementById("win-size").textContent = mb(win);
+      document.getElementById("hash-cmd").textContent = "Get-FileHash .\\" + win.name;
       const st = document.getElementById("st-size"); st.dataset.tick = (win.size / 1048576).toFixed(1); st.textContent = st.dataset.tick;
     }
-    if (mac) document.getElementById("dl-mac").href = mac.browser_download_url;
-    if (zip) document.getElementById("dl-zip").href = zip.browser_download_url;
+    if (mac) { document.getElementById("dl-mac").href = mac.browser_download_url; document.getElementById("mac-size").textContent = mb(mac); }
+    if (zip) { document.getElementById("dl-zip").href = zip.browser_download_url; document.getElementById("zip-size").textContent = mb(zip); }
     const main = isMac ? mac : win;
     if (main) document.getElementById("dl-main").href = main.browser_download_url;
   }
 
+  document.getElementById("copy-hash").addEventListener("click", (e) => {
+    navigator.clipboard.writeText(document.getElementById("hash-cmd").textContent);
+    e.target.textContent = T[lang].copied; setTimeout(() => (e.target.textContent = T[lang].copy), 1500);
+  });
   document.querySelectorAll(".lang button").forEach((b) => b.addEventListener("click", () => setLang(b.dataset.lang)));
   const top = document.querySelector(".top");
   addEventListener("scroll", () => top.classList.toggle("scrolled", scrollY > 8), { passive: true });
