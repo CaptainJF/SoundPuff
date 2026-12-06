@@ -95,7 +95,7 @@
     });
     document.querySelectorAll(".lang button").forEach((b) => b.classList.toggle("on", b.dataset.lang === l));
     const v = document.getElementById("howto");
-    const src = "https://github.com/user-attachments/assets/" + VIDEO[l];
+    const src = "video/howto-" + l + ".mp4";
     if (v.dataset.src !== src) { v.dataset.src = src; v.src = src; }
     osLabels();
     if (window.sweepTitle) sweepTitle();
