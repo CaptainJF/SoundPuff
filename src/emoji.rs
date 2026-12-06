@@ -226,6 +226,23 @@ pub fn find_links(text: &str) -> Vec<(usize, usize, String)> {
     while i < chars.len() {
         let rest: String = chars[i..chars.len().min(i + 8)].iter().collect();
         let starts = (rest.starts_with("http://") || rest.starts_with("https://") || rest.starts_with("www.")) && (i == 0 || !chars[i - 1].is_alphanumeric());
+        // @name: a SoundCloud user (not an e-mail address, where a letter comes before).
+        let handle = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        if !starts && chars[i] == '@' && (i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '.' || chars[i - 1] == '_')) {
+            let mut j = i + 1;
+            while j < chars.len() && handle(chars[j]) {
+                j += 1;
+            }
+            while j > i + 1 && chars[j - 1] == '-' {
+                j -= 1;
+            }
+            if j > i + 1 {
+                let name: String = chars[i + 1..j].iter().collect();
+                out.push((i, j, format!("https://soundcloud.com/{name}")));
+                i = j;
+                continue;
+            }
+        }
         if !starts {
             i += 1;
             continue;
@@ -316,5 +333,18 @@ mod tests {
         let l = find_links("見て→https://soundcloud.com/abc/song. と www.example.com/x)、終わり");
         assert_eq!(l.iter().map(|x| x.2.as_str()).collect::<Vec<_>>(), ["https://soundcloud.com/abc/song", "https://www.example.com/x"]);
         assert!(find_links("no links here, nothttp://x").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    #[test]
+    fn mentions_link_to_soundcloud() {
+        let l = find_links("feat @Lazy_Doll- and mail a@b.com, see https://x.com");
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].2, "https://soundcloud.com/Lazy_Doll");
+        assert_eq!(l[1].2, "https://x.com");
     }
 }

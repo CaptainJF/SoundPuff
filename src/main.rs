@@ -4693,6 +4693,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             Some((id, c, n)) if *id == t.id => (c.clone(), n.clone()),
             _ => (Vec::new(), None),
         };
+        let mut open_url: Option<String> = None;
         egui::ScrollArea::vertical().id_salt(("comments", t.id)).auto_shrink([false; 2]).show(&mut child, |ui| {
             let w = ui.available_width() - 12.0;
             if comments.is_empty() {
@@ -4733,7 +4734,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                             }
                             ui.label(RichText::new(ago(&c.created)).size(12.0).color(faint()));
                         });
-                        emoji::wrapped(ui, &c.body, FontId::proportional(14.0), text(), w - 50.0);
+                        if let Some(url) = emoji::linked(ui, &c.body, FontId::proportional(14.0), text(), w - 50.0) {
+                            open_url = Some(url);
+                        }
                     });
                 });
                 if i + 1 < comments.len() {
@@ -4755,6 +4758,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         if let Some(u) = open_user.filter(|u| u.id != 0) {
             self.np_open = false;
             self.open_artist(&ctx, u);
+        }
+        if let Some(url) = open_url {
+            self.open_link(&ctx, url);
         }
         if let (Some(s), Some(song)) = (seek, &self.song) {
             song.seek(s);
