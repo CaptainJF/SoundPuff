@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoundPuff — SoundCloud, without the browser</title>
+<meta name="description" content="SoundPuff is a light native SoundCloud app for Windows and macOS, written in Rust.">
+<meta property="og:title" content="SoundPuff">
+<meta property="og:description" content="A light native SoundCloud app for Windows and macOS.">
+<meta property="og:image" content="https://captainjf.github.io/SoundPuff/banner.png">
+<link rel="icon" href="img/logo.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="glow" aria-hidden="true"></div><canvas id="bgviz" aria-hidden="true"></canvas><div class="grain" aria-hidden="true"></div><div class="spot" aria-hidden="true"></div>
+
+<header class="top">
+  <a class="brand" href="#top"><img src="img/logo.png" alt=""><span>SoundPuff</span></a>
+  <nav>
+    <a href="#features" data-t="nav_features">機能</a>
+    <a href="#tour" data-t="nav_tour">画面</a>
+    <a href="#demo" data-t="nav_demo">デモ</a>
+    <a href="#video" data-t="nav_video">使い方</a>
+    <a href="#faq" data-t="nav_faq">よくある質問</a>
+  </nav>
+  <div class="right">
+    <div class="lang" role="group" aria-label="Language">
+      <button data-lang="ja">日本語</button><button data-lang="en">EN</button><button data-lang="ko">한국어</button>
+    </div>
+    <a class="gh dc-link" href="#community" aria-label="Discord"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.3a18.3 18.3 0 0 0-5.6 0L8.6 3a19.7 19.7 0 0 0-4.9 1.5C.6 9.1-.3 13.6.1 18.1a19.9 19.9 0 0 0 6 3l1.3-2a12.9 12.9 0 0 1-2-1l.5-.4a14.2 14.2 0 0 0 12.2 0l.5.4c-.6.4-1.3.7-2 1l1.3 2a19.8 19.8 0 0 0 6-3c.5-5.2-.9-9.7-3.6-13.7ZM8 15.4c-1.2 0-2.2-1.1-2.2-2.4S6.8 10.6 8 10.6s2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Zm8 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Z"/></svg></a>
+    <a class="gh" href="https://github.com/CaptainJF/SoundPuff" aria-label="GitHub"><svg viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></a>
+    <a class="btn small" href="#download" data-t="nav_dl">ダウンロード</a>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <a class="badge" id="ver" href="https://github.com/CaptainJF/SoundPuff/releases/latest"><i></i><b>v0.1</b> <span data-t="badge">公開中</span> <span class="dim" data-t="notes">更新内容 →</span></a>
+    <h1><span class="grad" data-t="h1a">SoundCloud を、</span><br><span data-t="h1b">ブラウザなしで。</span></h1>
+    <p class="lead" data-t="lead">SoundPuff は Rust で作った、Windows と Mac 向けの軽い SoundCloud アプリです。ビジュアライザー、波形とコメント、ミニプレイヤー、好きな背景まで。</p>
+    <div class="cta">
+      <a class="btn" id="dl-main" href="https://github.com/CaptainJF/SoundPuff/releases/latest"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 3v11.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6V3h2ZM5 19h14v2H5v-2Z"/></svg><span id="dl-label" data-t="dl_win">Windows 版をダウンロード</span></a>
+      <a class="btn ghost" href="https://github.com/CaptainJF/SoundPuff" data-t="source">ソースを見る</a>
+    </div>
+    <p class="fine"><span data-t="fine">無料 · アカウントなしでも聴けます · 非公式アプリ（SoundCloud とは無関係）</span> · <a href="#download" id="dl-other" data-t="other_os">Mac 版はこちら</a></p>
+    <div class="tiltframe"><figure class="shot hero-shot" id="device">
+      <div class="bar"><i></i><i></i><i></i><span>SoundPuff</span></div>
+      <img src="img/nowplaying.jpg" alt="SoundPuff now playing">
+    </figure></div>
+  </section>
+
+  <section class="stats">
+    <div><b id="st-dl" data-tick="0">0</b><small data-t="st_dl_u">回</small><span data-t="st_dl">合計ダウンロード数</span></div>
+    <div><b id="st-size" data-tick="6.3" data-dec="1">6.3</b><small>MB</small><span data-t="st_size">インストーラーの大きさ</span></div>
+    <div><b data-tick="0">0</b><small data-t="st_browser_u">個</small><span data-t="st_browser">中に入っているブラウザ</span></div>
+    <div><b data-tick="3">3</b><small data-t="st_lang_u">言語</small><span data-t="st_lang">日本語・English・한국어</span></div>
+    <div><b data-tick="2">2</b><small>OS</small><span data-t="st_os">Windows 10/11 · macOS 11+</span></div>
+  </section>
+
+  <section id="features" class="block">
+    <p class="kicker" data-t="k_feat">機能</p>
+    <h2 data-t="h_feat">SoundCloud で聴くことは、ぜんぶここで。</h2>
+    <p class="sub" data-t="s_feat">フィード、いいね、プレイリスト、検索。小さくて速いネイティブアプリで。</p>
+    <div class="grid">
+      <article><em>🎧</em><h3 data-t="f1h">ビジュアライザー</h3><p data-t="f1p">バー・リング・波形・パルス。ジャケットの色に合わせて動きます。立体音響（3D）も。</p></article>
+      <article><em>🎚️</em><h3 data-t="f2h">再生速度とイコライザー</h3><p data-t="f2p">スロー〜ナイトコアまでの速度、低音・ボーカル・高音などのイコライザー、曲と曲のクロスフェード。</p></article>
+      <article><em>🌊</em><h3 data-t="f3h">波形とコメント</h3><p data-t="f3p">SoundCloud らしい波形のシークバー。コメントは書かれた時間の位置に流れます。</p></article>
+      <article><em>🪟</em><h3 data-t="f4h">ミニプレイヤー</h3><p data-t="f4p">横長か正方形の小さなプレイヤー。常に手前に表示して、作業の邪魔をしません。</p></article>
+      <article><em>📻</em><h3 data-t="f5h">続けて再生</h3><p data-t="f5p">キューの最後まで来たら、似た曲を自動で流します。ステーションも開けます。</p></article>
+      <article><em>🎨</em><h3 data-t="f6h">好きな背景</h3><p data-t="f6p">画像・GIF・動画、Wallpaper Engine の壁紙も。ライト・ダークのテーマも選べます。</p></article>
+      <article><em>⬇️</em><h3 data-t="f7h">ダウンロード</h3><p data-t="f7p">曲をミュージックフォルダに保存。ライブラリからいつでも再生できます。</p></article>
+      <article><em>🎮</em><h3 data-t="f8h">Discord に表示</h3><p data-t="f8p">聴いている曲を Discord のプロフィールに。止めている間は消すこともできます。</p></article>
+      <article><em>🔄</em><h3 data-t="f9h">自動アップデート</h3><p data-t="f9p">新しい版が出たらアプリの中でお知らせ。SHA-256 で確かめてから入れ替えます。</p></article>
+    </div>
+  </section>
+
+  <section id="tour" class="block split">
+    <div class="text">
+      <p class="kicker" data-t="k_np">再生画面</p>
+      <h2 data-t="h_np">ジャケットを、大きく。</h2>
+      <p class="sub" data-t="s_np">次に再生・概要・コメントを横に並べて、ジャケットの色に合わせたビジュアライザーが後ろで動きます。</p>
+      <ul>
+        <li data-t="np1">コメントや概要欄の @メンションとリンクはそのまま開けます</li>
+        <li data-t="np2">メニューから速度・イコライザー・スリープタイマー</li>
+        <li data-t="np3">V キーでビジュアライザーを切り替え</li>
+      </ul>
+    </div>
+    <figure class="shot"><img src="../player.gif" alt="" loading="lazy"></figure>
+  </section>
+
+  <section class="block split rev">
+    <div class="text">
+      <p class="kicker" data-t="k_browse">見つける</p>
+      <h2 data-t="h_browse">検索も、アーティストも。</h2>
+      <p class="sub" data-t="s_browse">曲・アーティスト・プレイリストをまとめて検索。アーティストのページでは人気の曲やアルバムを一覧できます。</p>
+    </div>
+    <figure class="shot"><img src="img/profile.jpg" alt="" loading="lazy"></figure>
+  </section>
+
+  <section class="block split">
+    <div class="text">
+      <p class="kicker" data-t="k_mini">ミニプレイヤー</p>
+      <h2 data-t="h_mini">小さくしても、ちゃんと聴ける。</h2>
+      <p class="sub" data-t="s_mini">正方形ならジャケットいっぱいに、横長なら曲名を大きく。どちらも常に手前に置けて、ドラッグで好きな場所へ。</p>
+    </div>
+    <figure class="mini-wrap"><img src="img/mini.png" alt="" loading="lazy"></figure>
+  </section>
+
+  <section id="demo" class="block center">
+    <p class="kicker" data-t="k_demo">さわってみる</p>
+    <h2 data-t="h_demo">波形の上に、コメントが流れる。</h2>
+    <p class="sub" data-t="s_demo">再生を押すか、波形をクリックしてみてください。アプリと同じように、書かれた時間にコメントが出てきます。</p>
+    <div class="player">
+      <div class="p-top">
+        <button class="playbtn" id="d-play" aria-label="Play"><svg viewBox="0 0 24 24"><path id="d-icon" fill="currentColor" d="M8 5v14l11-7z"/></svg></button>
+        <div class="p-meta"><b>puff — midnight loop</b><span>soundpuff demo</span></div>
+        <div class="p-viz"><button data-v="bars" class="on">Bars</button><button data-v="ring">Ring</button><button data-v="wave">Wave</button></div>
+      </div>
+      <canvas id="d-viz" height="180"></canvas>
+      <div class="wave" id="d-wave"><canvas id="d-wcan" height="70"></canvas><div class="bubble" id="d-bubble"></div><div id="d-avatars"></div></div>
+      <div class="p-time"><span id="d-cur">0:00</span><span>1:30</span></div>
+    </div>
+  </section>
+
+  <section id="video" class="block center">
+    <p class="kicker" data-t="k_video">使い方</p>
+    <h2 data-t="h_video">40 秒でわかる SoundPuff。</h2>
+    <p class="sub" data-t="s_video">ダウンロードから基本の使い方まで（音声つき）。</p>
+    <video id="howto" controls preload="none" poster="img/nowplaying.jpg" playsinline></video>
+  </section>
+
+  <section id="download" class="block center">
+    <p class="kicker" data-t="k_dl">ダウンロード</p>
+    <h2 data-t="h_dl">いますぐ無料で。</h2>
+    <div class="dl">
+      <a class="card" id="dl-win" href="https://github.com/CaptainJF/SoundPuff/releases/latest">
+        <strong>Windows</strong><span data-t="dl_win_s">10 / 11 · インストーラー</span><code id="win-name">SoundPuff-setup.exe</code></a>
+      <a class="card" id="dl-mac" href="https://github.com/CaptainJF/SoundPuff/releases/latest">
+        <strong>macOS</strong><span data-t="dl_mac_s">11 以降 · Apple シリコン / Intel</span><code>SoundPuff-macos.zip</code></a>
+    </div>
+    <p class="fine"><a href="https://github.com/CaptainJF/SoundPuff/releases/latest" id="dl-zip" data-t="dl_zip">インストール不要の Windows 版（zip）</a> · <a href="https://github.com/CaptainJF/SoundPuff/releases" data-t="dl_all">すべての版</a></p>
+  </section>
+
+  <section id="community" class="block center">
+    <p class="kicker" data-t="k_dc">コミュニティ</p>
+    <h2 data-t="h_dc">Discord で話そう。</h2>
+    <p class="sub" data-t="s_dc">質問・不具合の報告・要望はサーバーのチケットから。日本語・English・한국어 のチャンネルがあります。</p>
+    <a class="discord dc-link" href="#" target="_blank" rel="noopener">
+      <img src="img/logo.png" alt="">
+      <span class="dc-meta"><b id="dc-name">SoundPuff</b><span><i class="dot"></i><span id="dc-online">–</span> <span data-t="dc_online">人がオンライン</span></span></span>
+      <span class="btn small dc-btn"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.3a18.3 18.3 0 0 0-5.6 0L8.6 3a19.7 19.7 0 0 0-4.9 1.5C.6 9.1-.3 13.6.1 18.1a19.9 19.9 0 0 0 6 3l1.3-2a12.9 12.9 0 0 1-2-1l.5-.4a14.2 14.2 0 0 0 12.2 0l.5.4c-.6.4-1.3.7-2 1l1.3 2a19.8 19.8 0 0 0 6-3c.5-5.2-.9-9.7-3.6-13.7ZM8 15.4c-1.2 0-2.2-1.1-2.2-2.4S6.8 10.6 8 10.6s2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Zm8 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Z"/></svg><span data-t="dc_join">参加する</span></span>
+    </a>
+  </section>
+
+  <section id="faq" class="block faq">
+    <p class="kicker" data-t="k_faq">よくある質問</p>
+    <h2 data-t="h_faq">困ったときは</h2>
+    <details><summary data-t="q1">「Windows によって PC が保護されました」と出ます</summary><p data-t="a1">「詳細情報」を押してから「実行」を押してください。有料のコード署名をしていないために出る表示です。ソースはすべて公開していて、SHA256SUMS.txt でファイルを確かめられます。</p></details>
+    <details><summary data-t="q2">Mac で「開けません」と出ます</summary><p data-t="a2">初回だけ、アプリを右クリックして「開く」を選んでください。macOS 15 以降は「システム設定 → プライバシーとセキュリティ」の下にある「このまま開く」を押します。</p></details>
+    <details><summary data-t="q3">ログインは必要ですか？</summary><p data-t="a3">なくても検索や再生はできます。ログインすると、フィード・いいね・プレイリスト・履歴が見られます。</p></details>
+    <details><summary data-t="q4">表示がおかしいときは？</summary><p data-t="a4">設定のいちばん下の「デバッグ情報をコピー」を押して、GitHub の Issues に貼ってください。</p></details>
+    <details><summary data-t="q5">公式アプリですか？</summary><p data-t="a5">いいえ。個人が作った非公式アプリで、SoundCloud とは関係ありません。</p></details>
+  </section>
+</main>
+
+<footer>
+  <img src="img/logo.png" alt=""><span>SoundPuff</span>
+  <span class="dim" data-t="foot">SoundCloud とは無関係の非公式アプリです。</span>
+  <a href="https://github.com/CaptainJF/SoundPuff">GitHub</a>
+</footer>
+
+<script src="gimmick.js"></script>
+<script src="site.js"></script>
+</body>
+</html>
