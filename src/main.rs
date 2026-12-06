@@ -5051,7 +5051,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         if song_area.clicked() && track.is_some() {
             self.np_open = !self.np_open;
         }
-        let tex = track.as_ref().and_then(|t| self.art(&ctx, &t.artwork));
+        let tex = track.as_ref().and_then(|t| t.artwork.as_deref().and_then(|u| self.image(&ctx, u, Kind::Big)).or_else(|| self.art(&ctx, &t.artwork)));
         draw_art_rounded(&p, art, tex.as_ref(), 4);
         if let Some(t) = &track {
             // As ytm-rs: the title, "artist • genre" under it, then ♥ and ⋮ right after.
