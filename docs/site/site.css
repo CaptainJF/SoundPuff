@@ -280,3 +280,9 @@ h1 .grad .ch { background: inherit; -webkit-background-clip: text; background-cl
 .term .ps { color: var(--orange); }
 .term p { margin: 0; font-size: 13px; color: var(--dim); }
 @media (max-width: 700px) { .plats { grid-template-columns: 1fr; } .getbox { padding: 48px 18px 22px; border-radius: 24px; } }
+
+footer .maker { flex-basis: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 6px; }
+footer .maker b { color: var(--text); }
+footer a.sns { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); color: var(--dim); text-decoration: none; transition: color .2s, border-color .2s, transform .2s; }
+footer a.sns svg { width: 17px; height: 17px; }
+footer a.sns:hover { color: var(--orange); border-color: var(--orange); transform: translateY(-2px); }
