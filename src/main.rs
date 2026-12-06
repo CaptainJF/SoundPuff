@@ -654,7 +654,7 @@ impl App {
         }
         self.art.insert(key.clone(), None);
         let fetch = match kind {
-            Kind::Big => url.replace("-t300x300.", "-t500x500."),
+            Kind::Big => url.replace("-t300x300.", "-t500x500.").replace("-large.", "-t500x500."),
             Kind::Thumb => url.replace("-t300x300.", "-large."),
             Kind::Medium | Kind::Blur => url.to_string(),
         };
@@ -3072,8 +3072,8 @@ impl App {
             ui.add_space(10.0);
             self.mini_preview(ui);
             ui.add_space(22.0);
-            ui.horizontal(|ui| {
-                ui.add_space(420.0 - 90.0);
+            // At the right edge, under the rows above.
+            ui.allocate_ui_with_layout(vec2(420.0, 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill_button(ui, tl("完了"), true).clicked() {
                     self.settings_open = false;
                 }
