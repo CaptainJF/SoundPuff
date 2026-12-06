@@ -9,7 +9,7 @@
     en: {
       nav_features: "Features", nav_tour: "Tour", nav_demo: "Demo", h_get: "Get SoundPuff", get_free: "Free", zip_t: "Portable", zip_s: "Windows · no install", get_note: "Every version updates itself from inside the app.", term_t: "Check your download (PowerShell)", copy: "Copy", copied: "Copied!", term_p: "If the value matches SHA256SUMS.txt in the release, it's the real file.", k_dc: "Community", h_dc: "Chat with us on Discord.", s_dc: "Questions, bug reports and ideas go through the server's tickets. There are 日本語, English and 한국어 channels.", dc_online: "online", dc_join: "Join", st_dl: "Total downloads", st_dl_u: "", k_demo: "Try it", h_demo: "Comments, right on the waveform.", s_demo: "Press play or click the waveform. Just like the app, comments show up at the time they were posted.", nav_video: "How to", nav_faq: "FAQ", nav_dl: "Download",
       badge: "out now", notes: "What's new →",
-      h1a: "SoundCloud,", h1b: "without the browser.",
+      h1a: "SoundCloud,", h1b: "out of the tab.",
       lead: "SoundPuff is a light SoundCloud app for Windows and Mac, written in Rust. Visualizers, waveform comments, a mini player, and any background you like.",
       dl: "Download", dl_win: "Download for Windows", dl_mac: "Download for Mac", source: "View source",
       fine: "Free · Listen without an account · Unofficial (not affiliated with SoundCloud)",
