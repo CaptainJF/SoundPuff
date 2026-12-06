@@ -286,3 +286,6 @@ footer .maker b { color: var(--text); }
 footer a.sns { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); color: var(--dim); text-decoration: none; transition: color .2s, border-color .2s, transform .2s; }
 footer a.sns svg { width: 17px; height: 17px; }
 footer a.sns:hover { color: var(--orange); border-color: var(--orange); transform: translateY(-2px); }
+
+/* The Discord card sits in the hero, between the buttons and the screenshot. */
+.hero .discord.hero-dc { margin: 26px auto 8px; max-width: 520px; }
