@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/CaptainJF/SoundPuff/releases/latest"><img src="https://img.shields.io/badge/%EC%B5%9C%EC%8B%A0%20%EB%B2%84%EC%A0%84%20%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-ff5500?style=for-the-badge&logo=github&logoColor=white" alt="최신 버전 다운로드" height="40"></a>
-  <a href="https://github.com/CaptainJF/SoundPuff/releases"><img src="https://img.shields.io/github/downloads/CaptainJF/SoundPuff/total?style=for-the-badge&label=%EC%B4%9D%20%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C&labelColor=1f1f1f&color=ff5500" alt="총 다운로드" height="40"></a>
+  <a href="https://github.com/CaptainJF/SoundPuff/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fcaptainjf.github.io%2FSoundPuff%2Fdownloads.json&style=for-the-badge&label=%EC%B4%9D%20%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C&labelColor=1f1f1f&color=ff5500" alt="총 다운로드" height="40"></a>
 </p>
 
 <p align="center"><img src="docs/player.gif" alt="비주얼라이저가 있는 재생 화면" width="90%"></p>

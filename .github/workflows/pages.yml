@@ -6,6 +6,9 @@ on:
     branches: [main]
     paths: ["docs/site/**", "docs/player.gif", "docs/banner.png", ".github/workflows/pages.yml"]
   workflow_dispatch:
+  # Refresh the download count for the README badge every 6 hours.
+  schedule:
+    - cron: "17 */6 * * *"
 
 permissions:
   contents: read
@@ -31,6 +34,16 @@ jobs:
           cp -r docs/site/. _site/
           cp docs/player.gif docs/banner.png _site/
           sed -i 's#\.\./player\.gif#player.gif#g' _site/index.html
+      - name: Download count for the README badge (app files only, as on the site)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # One number per page of releases, added up.
+          n=$(gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" \
+                --jq '[.[].assets[] | select(.name | test("SHA256|latest\\.json"; "i") | not) | .download_count] | add // 0' \
+              | awk '{s+=$1} END {print s+0}')
+          echo "downloads: $n"
+          echo "{\"schemaVersion\":1,\"label\":\"downloads\",\"message\":\"$n\",\"color\":\"ff5500\",\"cacheSeconds\":3600}" > _site/downloads.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
