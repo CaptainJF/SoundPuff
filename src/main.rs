@@ -5864,8 +5864,17 @@ fn bold(size: f32) -> FontId {
 
 /// A rounded button: white with dark text when it's the main one, glassy otherwise.
 fn pill_button(ui: &mut egui::Ui, text: &str, primary: bool) -> egui::Response {
+    // Drawn by hand: egui's own button shifts a pixel or so under the pointer.
     let (fill, col) = if primary { (crate::text(), bg()) } else { (ink(26), crate::text()) };
-    ui.add(egui::Button::new(RichText::new(text).font(bold(13.5)).color(col)).fill(fill).stroke(Stroke::NONE).corner_radius(CornerRadius::same(16)).min_size(vec2(0.0, 32.0)))
+    let g = ui.painter().layout_no_wrap(text.to_string(), bold(13.5), col);
+    let (r, resp) = ui.allocate_exact_size(vec2((g.size().x + 28.0).round(), 32.0), Sense::click());
+    let fill = if resp.hovered() { if primary { lerp_col(fill, bg(), 0.12) } else { ink(38) } } else { fill };
+    ui.painter().rect_filled(r, CornerRadius::same(16), fill);
+    ui.painter().galley(pos2((r.center().x - g.size().x / 2.0).round(), (r.center().y - g.size().y / 2.0).round()), g, col);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 /// A small window over a big one: the mini player's button.
