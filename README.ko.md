@@ -36,6 +36,12 @@
 
 <p align="center"><img src="docs/profile.png" alt="아티스트 페이지" width="90%"></p>
 
+## 사용법 영상
+
+다운로드부터 기본 사용법까지 약 40초로 소개합니다 (음성 포함).
+
+<a href="docs/video/soundpuff_ko.mp4"><img src="docs/video/thumb_ko.png" alt="사용법 영상" width="640"></a>
+
 ## 설치
 
 **Windows(10/11):** [Releases](https://github.com/CaptainJF/SoundPuff/releases/latest)에서 `SoundPuff-setup-<버전>.exe`를 다운로드해 실행하세요.

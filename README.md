@@ -36,6 +36,12 @@
 
 <p align="center"><img src="docs/profile.png" alt="Artist page" width="90%"></p>
 
+## How-to video
+
+Download, install and the basics in 40 seconds (with narration).
+
+<a href="docs/video/soundpuff_en.mp4"><img src="docs/video/thumb_en.png" alt="How-to video" width="640"></a>
+
 ## Install
 
 **Windows (10/11):** download `SoundPuff-setup-<version>.exe` from [Releases](https://github.com/CaptainJF/SoundPuff/releases/latest) and run it.
