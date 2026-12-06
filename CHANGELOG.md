@@ -5,6 +5,17 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.14
+
+日本語
+- MP3 でしか配信されていない曲も再生できるようにしました（Go+ の曲の30秒試聴など、今まで何も鳴らなかった曲）
+
+English
+- Tracks that only come as MP3 now play (for example the 30-second previews of some Go+ tracks, which used to stay silent)
+
+한국어
+- MP3로만 제공되는 곡도 재생되도록 했습니다 (일부 Go+ 곡의 30초 미리듣기처럼 지금까지 소리가 나지 않던 곡)
+
 ## v0.1.13
 
 日本語

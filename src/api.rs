@@ -849,8 +849,16 @@ fn parse_playlist(p: &Value) -> Playlist {
 fn parse_track(t: &Value) -> Track {
     let tcs = t["media"]["transcodings"].as_array().cloned().unwrap_or_default();
     let is_aac_hls = |x: &&Value| x["format"]["protocol"] == "hls" && x["format"]["mime_type"].as_str().is_some_and(|m| m.starts_with("audio/mp4"));
-    // Prefer a full-length one; a snipped track still has its 30 s preview.
-    let pick = tcs.iter().filter(is_aac_hls).find(|x| x["snipped"] != true).or_else(|| tcs.iter().find(is_aac_hls));
+    let is_mp3_hls = |x: &&Value| x["format"]["protocol"] == "hls" && x["format"]["mime_type"] == "audio/mpeg";
+    // Prefer a full-length one; a snipped track still has its 30 s preview. AAC first; some
+    // tracks (often Go+ previews) only come as MP3.
+    let pick = tcs
+        .iter()
+        .filter(is_aac_hls)
+        .find(|x| x["snipped"] != true)
+        .or_else(|| tcs.iter().filter(is_mp3_hls).find(|x| x["snipped"] != true))
+        .or_else(|| tcs.iter().find(is_aac_hls))
+        .or_else(|| tcs.iter().find(is_mp3_hls));
     let art = t["artwork_url"].as_str().or_else(|| t["user"]["avatar_url"].as_str());
     Track {
         id: t["id"].as_u64().unwrap_or(0),

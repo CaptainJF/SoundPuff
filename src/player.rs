@@ -564,7 +564,8 @@ impl Player {
 pub fn load(api: Arc<Api>, track: &Track) -> Result<Arc<Song>> {
     let playlist = api.playlist_url(track)?;
     let m3u8 = api.http.get(&playlist).send()?.error_for_status()?.text()?;
-    let init_url = regex::Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#)?.captures(&m3u8).map(|c| c[1].to_string()).context(tl("EXT-X-MAP がありません"))?;
+    // AAC streams have an init segment (EXT-X-MAP); MP3 ones don't need one.
+    let init_url = regex::Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#)?.captures(&m3u8).map(|c| c[1].to_string());
     let mut segs: Vec<String> = Vec::new();
     let mut durs: Vec<f64> = Vec::new();
     let mut dur = 0.0;
@@ -580,7 +581,7 @@ pub fn load(api: Arc<Api>, track: &Track) -> Result<Arc<Song>> {
     let first_url = segs.first().context(tl("区切りがありません"))?.clone();
     let get = |u: &str| -> Result<Vec<u8>> { Ok(api.http.get(u).send()?.error_for_status()?.bytes()?.to_vec()) };
     let (init, first) = std::thread::scope(|sc| {
-        let i = sc.spawn(|| get(&init_url));
+        let i = sc.spawn(|| init_url.as_deref().map_or_else(|| Ok(Vec::new()), get));
         let f = get(&first_url);
         (i.join().unwrap_or_else(|_| Err(anyhow::anyhow!("init"))), f)
     });
@@ -624,7 +625,8 @@ fn decode_segment(init: &[u8], seg: &[u8], dec: &mut Option<Box<dyn Decoder>>, f
     bytes.extend_from_slice(seg);
     let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("mp4");
+    // No init segment means an MP3 stream.
+    hint.with_extension(if init.is_empty() { "mp3" } else { "mp4" });
     let mut format = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())?.format;
     let track = format.default_track().context(tl("トラックがありません"))?;
     let tid = track.id;
@@ -650,4 +652,30 @@ fn decode_segment(init: &[u8], seg: &[u8], dec: &mut Option<Box<dyn Decoder>>, f
         out.extend_from_slice(sb.samples());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod live {
+    use std::sync::Arc;
+
+    /// A Go+ track whose 30 s preview only comes as MP3.
+    #[test]
+    #[ignore]
+    fn plays_an_mp3_only_preview() {
+        let api = Arc::new(crate::api::Api::new().unwrap());
+        let crate::api::Resolved::Track(t) = api.resolve("https://soundcloud.com/zeddy-williams/bow-bow-bow-1").unwrap() else { panic!("not a track") };
+        assert!(t.transcoding.is_some(), "no stream picked");
+        let song = super::load(api, &t).unwrap();
+        assert!(song.rate > 0 && song.channels > 0);
+        // Let the rest load, then check the whole preview decoded to sound.
+        for _ in 0..100 {
+            if song.done.load(std::sync::atomic::Ordering::Relaxed) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let secs = *song.starts.lock().unwrap().last().unwrap() as f64 / (song.rate as f64 * song.channels as f64);
+        println!("{} Hz x{} ~{secs:.1}s, {} segments", song.rate, song.channels, song.count);
+        assert!(secs > 20.0, "only {secs:.1}s");
+        let w = song.win.lock().unwrap();
+        assert!(w.buf.iter().any(|s| s.abs() > 0.01), "silent");
+    }
 }
