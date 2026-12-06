@@ -815,7 +815,12 @@ pub(crate) fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], sel: &mut u
         let resp = ui.interact(cell, ui.scope_id().with((salt, k)), Sense::click());
         let on = *sel == k;
         let col = if on { crate::bg() } else if resp.hovered() { crate::text() } else { crate::dim() };
-        ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, *l, if on { crate::bold(12.5) } else { FontId::proportional(12.5) }, col);
+        // Smaller type where a label wouldn't fit its part (four parts, a long word).
+        let font = |size: f32| if on { crate::bold(size) } else { FontId::proportional(size) };
+        let room = w - 14.0;
+        let full = ui.painter().layout_no_wrap(l.to_string(), font(12.5), col).size().x;
+        let size = if full > room { (12.5 * room / full).max(9.0) } else { 12.5 };
+        ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, *l, font(size), col);
         if resp.hovered() && enabled {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }

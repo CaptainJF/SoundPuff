@@ -3069,6 +3069,8 @@ impl App {
                     self.set_mini(ctx, true);
                 }
             }
+            ui.add_space(10.0);
+            self.mini_preview(ui);
             ui.add_space(22.0);
             ui.horizontal(|ui| {
                 ui.add_space(420.0 - 90.0);
@@ -4004,7 +4006,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             if card_resp.hovered() || play_resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            p.circle_filled(play_c, if play_resp.hovered() { 23.0 } else { 22.0 }, text());
+            p.circle_filled(play_c, 22.0, if play_resp.hovered() { Color32::WHITE } else { text() });
             play_triangle(&p, play_c, 8.0, bg());
 
             let songs_x = card.right() + 24.0;
@@ -4861,6 +4863,59 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         }
     }
 
+    /// Settings: what the chosen mini player looks like, with the song playing now.
+    fn mini_preview(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let t = ctx.animate_bool_with_time(egui::Id::unique("mini-preview"), self.mini_square, 0.2);
+        let (area, _) = ui.allocate_exact_size(vec2(420.0, 130.0), Sense::hover());
+        let p = ui.painter().clone();
+        p.rect_filled(area, 12, ink(8));
+        let track = self.current.and_then(|i| self.queue.get(i)).cloned();
+        let tex = track.as_ref().and_then(|t| t.artwork.as_deref().and_then(|u| self.image(&ctx, u, Kind::Big)).or_else(|| self.art(&ctx, &t.artwork)));
+        let title = track.as_ref().map_or_else(|| "SoundPuff".to_string(), |t| t.title.clone());
+        let artist = track.as_ref().map_or(String::new(), |t| t.artist.clone());
+        let disc_play = |p: &egui::Painter, c: Pos2, r: f32, disc: Color32, on: Color32| {
+            p.circle_filled(c, r, disc);
+            play_triangle(p, c, r * 0.42, on);
+        };
+        // Half size, the wide bar fading into the square as the choice changes.
+        if t < 1.0 {
+            let a = 1.0 - t;
+            let r = Rect::from_center_size(area.center(), vec2(270.0, 66.0));
+            let p = p.with_clip_rect(area);
+            p.rect_filled(r, 10, shade(60).gamma_multiply(a));
+            let art = Rect::from_min_size(r.min + vec2(9.0, 9.0), vec2(48.0, 48.0));
+            draw_art_rounded(&p, art, tex.as_ref(), 6);
+            p.rect_filled(art, 6, Color32::from_black_alpha((t * 255.0) as u8));
+            let tx = art.right() + 10.0;
+            emoji::text(&p, pos2(tx, r.top() + 17.0), egui::Align2::LEFT_CENTER, elide(&title, r.right() - tx - 50.0, 12.0), bold(12.0), text().gamma_multiply(a));
+            emoji::text(&p, pos2(tx, r.top() + 31.0), egui::Align2::LEFT_CENTER, elide(&artist, r.right() - tx - 10.0, 10.5), FontId::proportional(10.5), dim().gamma_multiply(a));
+            skip_icon(&p, pos2(tx + 7.0, r.top() + 49.0), false, dim().gamma_multiply(a));
+            disc_play(&p, pos2(tx + 32.0, r.top() + 49.0), 10.0, text().gamma_multiply(a), bg().gamma_multiply(a));
+            skip_icon(&p, pos2(tx + 57.0, r.top() + 49.0), true, dim().gamma_multiply(a));
+            p.rect_filled(Rect::from_min_size(pos2(r.left(), r.bottom() - 2.0), vec2(r.width() * 0.4, 2.0)), 0, ORANGE.gamma_multiply(a));
+        }
+        if t > 0.0 {
+            let r = Rect::from_center_size(area.center(), vec2(112.0, 112.0));
+            p.rect_filled(r, 10, shade(40).gamma_multiply(t));
+            if let Some(tx) = &tex {
+                p.add(egui::Shape::Rect(egui::epaint::RectShape::filled(r, 10, Color32::WHITE.gamma_multiply(t)).with_texture(tx.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)))));
+            }
+            let band = Rect::from_min_max(pos2(r.left(), r.bottom() - 46.0), r.max);
+            p.rect_filled(band, CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 }, Color32::from_black_alpha((165.0 * t) as u8));
+            let w = Color32::WHITE.gamma_multiply(t);
+            emoji::text(&p, pos2(band.left() + 7.0, band.top() + 9.0), egui::Align2::LEFT_CENTER, elide(&title, band.width() - 14.0, 9.5), bold(9.5), w);
+            p.rect_filled(Rect::from_min_size(pos2(band.left() + 7.0, band.top() + 18.0), vec2((band.width() - 14.0) * 0.4, 2.0)), 1, ORANGE.gamma_multiply(t));
+            let cy = band.bottom() - 13.0;
+            skip_icon(&p, pos2(r.center().x - 22.0, cy), false, w);
+            disc_play(&p, pos2(r.center().x, cy), 8.0, w, Color32::from_gray(20).gamma_multiply(t));
+            skip_icon(&p, pos2(r.center().x + 22.0, cy), true, w);
+        }
+        if t > 0.0 && t < 1.0 {
+            ctx.request_repaint();
+        }
+    }
+
     /// The mini player: the cover, the song, previous / play / next, and pin, back and close.
     fn mini_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -4927,7 +4982,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         skip_icon(&p, next_c, true, fg_hov(&next, base));
         let disc = if light { Color32::WHITE } else { text() };
         let on_disc = if light { Color32::from_gray(20) } else { bg() };
-        p.circle_filled(play_c, if play.hovered() { 15.0 } else { 14.0 }, disc);
+        p.circle_filled(play_c, 14.0, disc);
         if self.loading {
             spinner_col(&p, play_c, ui.input(|i| i.time) as f32, on_disc);
             ctx.request_repaint();
@@ -5110,7 +5165,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         skip_icon(&p, pos2(cx - 50.0, cy), false, hov(&prev));
         skip_icon(&p, pos2(cx + 50.0, cy), true, hov(&next));
         icon_repeat(&p, pos2(cx + 100.0, cy), if self.repeat > 0 { ORANGE } else { hov(&rep) }, self.repeat == 2);
-        p.circle_filled(pos2(cx, cy), if play.hovered() { 21.0 } else { 20.0 }, text());
+        p.circle_filled(pos2(cx, cy), 20.0, if play.hovered() { Color32::WHITE } else { text() });
         if self.loading {
             spinner_col(&p, pos2(cx, cy), ui.input(|i| i.time) as f32, bg());
             ctx.request_repaint();
@@ -6304,6 +6359,10 @@ fn set_visuals(ctx: &egui::Context) {
     v.widgets.active.corner_radius = CornerRadius::same(18);
     v.widgets.inactive.weak_bg_fill = ink(20);
     v.widgets.hovered.weak_bg_fill = ink(32);
+    // Buttons keep their size under the pointer (egui grows them a little, which twitches).
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.expansion = 0.0;
+    }
     ctx.set_visuals(v);
 }
 
