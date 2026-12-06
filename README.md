@@ -28,6 +28,11 @@
 |---|---|
 | 🎨 **Looks** | Light / dark / match-device theme, custom backgrounds (images, GIFs, videos, Wallpaper Engine) |
 | 🎧 **Listening** | Visualizer, spatial audio (3D), sleep timer, comments and lyrics beside the artwork |
+| 🎚️ **Sound** | Playback speed (slow to nightcore), equalizer presets (bass, vocal, treble…), crossfade between songs |
+| 📻 **Keeps playing** | When the queue ends, similar songs carry on |
+| 🌊 **Waveform** | A SoundCloud-style waveform seek bar with comments at their times (on or off) |
+| 🪟 **Mini player** | A small wide or square player that can stay on top |
+| 🔗 **Links** | @mentions and links in descriptions and comments open (SoundCloud ones inside the app) |
 | ⬇️ **Downloads** | Save tracks to your Music folder |
 | 🎮 **Discord** | Shows what you're playing on your Discord profile (Rich Presence) |
 | 🌐 **Language** | English / Japanese / Korean UI |
