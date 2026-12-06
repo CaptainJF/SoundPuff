@@ -43,7 +43,7 @@
     ko: {
       nav_features: "기능", nav_tour: "화면", nav_demo: "데모", h_get: "SoundPuff 받기", get_free: "무료", zip_t: "포터블", zip_s: "Windows · 설치 없음", get_note: "어느 버전이든 앱 안에서 자동으로 업데이트됩니다.", term_t: "받은 파일 확인하기 (PowerShell)", copy: "복사", copied: "복사됨!", term_p: "표시된 값이 릴리스의 SHA256SUMS.txt와 같으면 정품입니다.", k_dc: "커뮤니티", h_dc: "Discord에서 이야기해요.", s_dc: "질문·버그 제보·요청은 서버의 티켓으로. 日本語·English·한국어 채널이 있습니다.", dc_online: "명 온라인", dc_join: "참가하기", st_dl: "총 다운로드 수", st_dl_u: "회", k_demo: "직접 해 보기", h_demo: "파형 위로, 댓글이 흐른다.", s_demo: "재생을 누르거나 파형을 클릭해 보세요. 앱과 똑같이, 댓글이 달린 시간에 나타납니다.", nav_video: "사용법", nav_faq: "자주 묻는 질문", nav_dl: "다운로드",
       badge: "공개 중", notes: "업데이트 내용 →",
-      h1a: "SoundCloud를,", h1b: "브라우저 없이.",
+      h1a: "SoundCloud를,", h1b: "탭 밖으로.",
       lead: "SoundPuff는 Rust로 만든 Windows·Mac용 가벼운 SoundCloud 앱입니다. 비주얼라이저, 파형 댓글, 미니 플레이어, 원하는 배경까지.",
       dl: "다운로드", dl_win: "Windows용 다운로드", dl_mac: "Mac용 다운로드", source: "소스 보기",
       fine: "무료 · 계정 없이도 들을 수 있음 · 비공식 앱 (SoundCloud와 무관)",
