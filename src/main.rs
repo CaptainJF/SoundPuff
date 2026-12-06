@@ -3156,6 +3156,16 @@ impl App {
                 if pill_button(ui, tl("完了"), true).clicked() {
                     self.settings_open = false;
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let r = ui.add(egui::Label::new(RichText::new(tl("デバッグ情報をコピー")).size(12.5).color(dim()).underline()).sense(Sense::click()));
+                    if r.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if r.on_hover_text(tl("表示がおかしいときに、これを送ってください")).clicked() {
+                        ctx.copy_text(debug_info(self.hwnd, ctx));
+                        self.toast = Some((tl("デバッグ情報をコピーしました").into(), Instant::now()));
+                    }
+                });
             });
         });
         if resp.should_close() {
@@ -5640,11 +5650,20 @@ impl eframe::App for App {
             if let Ok(h) = _frame.window_handle() {
                 if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
                     self.hwnd = w.hwnd.get();
+                    if let Some(gl) = _frame.gl() {
+                        use eframe::glow::HasContext;
+                        let (v, r) = unsafe { (gl.get_parameter_string(eframe::glow::VENDOR), gl.get_parameter_string(eframe::glow::RENDERER)) };
+                        let force = std::env::var("SP_NO_CAPTION").ok();
+                        let intel = v.to_ascii_lowercase().contains("intel");
+                        NO_CAPTION.store(force.as_deref().map_or(intel, |f| f == "1"), std::sync::atomic::Ordering::Relaxed);
+                        let _ = GPU.set(format!("{v} / {r}"));
+                    }
                     keep_maximized_short(self.hwnd);
                 }
             }
         }
         let ctx = ui.ctx().clone();
+        center_fonts(&ctx);
         resync_client_size(self.hwnd, &ctx);
         self.apply_appearance(&ctx);
         self.screenshot(&ctx);
@@ -6333,6 +6352,8 @@ fn menu_switch(ui: &mut egui::Ui, w: f32, label: &str, on: &mut bool, salt: &str
     let t = ui.ctx().animate_bool_with_time(resp.id.with("sw"), *on, 0.15);
     let sw = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(34.0, 18.0));
     ui.painter().rect_filled(sw, 9, lerp_col(ink(40), ORANGE, t));
+    // An outline, so it reads as a switch when off too.
+    ui.painter().rect_stroke(sw, 9, Stroke::new(1.0, lerp_col(ink(110), ORANGE, t)), egui::StrokeKind::Inside);
     ui.painter().circle_filled(pos2(egui::lerp(sw.left() + 9.0..=sw.right() - 9.0, t), sw.center().y), 7.0, Color32::WHITE);
     if resp.clicked() {
         *on = !*on;
@@ -6589,13 +6610,66 @@ fn font_file(path: &str) -> Option<egui::FontData> {
     Some(egui::FontData::from_static(Box::leak(Box::new(map))))
 }
 
+/// How far down each font's letters are moved (a fraction of the size), regular and bold:
+/// measured on the first frame (see `center_fonts`) so letters sit in the middle of their
+/// line whatever font Windows has (Noto Sans JP on 11, Yu Gothic on 10).
+static FONT_SHIFT: std::sync::Mutex<(f32, f32)> = std::sync::Mutex::new((0.0, 0.0));
+
+/// Measures where "0H次" actually sits in its line, in the regular and the bold font, and
+/// moves the fonts so it's in the middle: then text centred in a button or bar looks
+/// centred. Once, on the first frame (the fonts are in place by then).
+fn center_fonts(ctx: &egui::Context) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let off = |font: FontId| -> f32 {
+        let g = ctx.fonts_mut(|f| f.layout_no_wrap("0H次".into(), font, Color32::WHITE));
+        let Some(row) = g.rows.first() else { return 0.0 };
+        let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+        for gl in &row.row.glyphs {
+            if gl.uv_rect.size.y <= 0.0 {
+                continue;
+            }
+            let t = row.pos.y + gl.pos.y + gl.uv_rect.offset.y;
+            top = top.min(t);
+            bottom = bottom.max(t + gl.uv_rect.size.y);
+        }
+        if top > bottom {
+            return 0.0;
+        }
+        let line_mid = row.pos.y + row.row.size.y / 2.0;
+        (line_mid - (top + bottom) / 2.0) / 100.0
+    };
+    let (r0, b0) = *FONT_SHIFT.lock().unwrap();
+    let (r, b) = (r0 + off(FontId::proportional(100.0)), b0 + off(bold(100.0)));
+    if (r - r0).abs() < 0.005 && (b - b0).abs() < 0.005 {
+        return;
+    }
+    *FONT_SHIFT.lock().unwrap() = (r, b);
+    window_log(&format!("fonts moved down by {r:.3} (regular) and {b:.3} (bold) of their size"));
+    setup_style(ctx);
+}
+
 fn setup_style(ctx: &egui::Context) {
+    let (shift, bold_shift) = *FONT_SHIFT.lock().unwrap();
     let mut fonts = egui::FontDefinitions::default();
-    let candidates = ["C:/Windows/Fonts/NotoSansJP-Regular.ttf", "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc", "C:/Windows/Fonts/YuGothM.ttc","C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/msgothic.ttc", "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"];
+    // Which: 1 Yu Gothic, 2 Meiryo (Windows 10 has no Noto), for the matching bold.
+    let candidates = [
+        ("C:/Windows/Fonts/NotoSansJP-Regular.ttf", 0),
+        ("/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc", 0),
+        ("C:/Windows/Fonts/YuGothM.ttc", 1),
+        ("C:/Windows/Fonts/meiryo.ttc", 2),
+        ("C:/Windows/Fonts/msgothic.ttc", 0),
+        ("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", 0),
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+    ];
     // The Japanese font first, for Latin too: text mixing two fonts sits on two baselines
     // (brackets floating above the words in "「lofi」").
-    if let Some(bytes) = candidates.iter().find_map(|p| font_file(p)) {
-        fonts.font_data.insert("cjk".into(), Arc::new(bytes.tweak(egui::FontTweak { y_offset_factor: 0.0, ..Default::default() })));
+    let mut which = 0;
+    if let Some((bytes, k)) = candidates.iter().find_map(|(p, k)| font_file(p).map(|f| (f, *k))) {
+        which = k;
+        fonts.font_data.insert("cjk".into(), Arc::new(bytes.tweak(egui::FontTweak { y_offset_factor: shift, ..Default::default() })));
         for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             fonts.families.entry(fam).or_default().insert(0, "cjk".into());
         }
@@ -6611,8 +6685,12 @@ fn setup_style(ctx: &egui::Context) {
     }
     // Headings in the bold weight, falling back the same way.
     let mut bold_list = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    if let Some(font) = font_file("C:/Windows/Fonts/NotoSansJP-Bold.ttf").or_else(|| font_file("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc")) {
-        fonts.font_data.insert("jp-bold".into(), Arc::new(font));
+    // Windows 10 has no Noto: Yu Gothic's or Meiryo's bold, shifted as their regular.
+    let bold_jp = font_file("C:/Windows/Fonts/NotoSansJP-Bold.ttf")
+        .or_else(|| font_file("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc"))
+        .or_else(|| match which { 1 => font_file("C:/Windows/Fonts/YuGothB.ttc"), 2 => font_file("C:/Windows/Fonts/meiryob.ttc"), _ => None });
+    if let Some(font) = bold_jp {
+        fonts.font_data.insert("jp-bold".into(), Arc::new(font.tweak(egui::FontTweak { y_offset_factor: bold_shift, ..Default::default() })));
         bold_list.insert(0, "jp-bold".into());
     }
     // Hangul in bold too (the Japanese bold has none).
@@ -6724,6 +6802,12 @@ fn win_fullscreen(hwnd: isize, on: bool) -> bool {
     true
 }
 
+/// Intel's OpenGL drivers for older chips (HD 4400 on Windows 10, say) put the picture
+/// where a window with a title bar would start its drawing area: a title bar's height lower
+/// and a frame's width to the right, while clicks land where they should. A window without
+/// the title bar style has nothing for them to offset by (ytm-rs found the same, its #196).
+static NO_CAPTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Maximized with the taskbar hidden, the window would cover its monitor exactly, which the
 /// graphics driver takes for a game's full screen (NVIDIA's overlay then puts up its toast).
 /// Its drawing area is kept a pixel short of the bottom then, as ytm-rs's frame does.
@@ -6737,6 +6821,20 @@ fn keep_maximized_short(hwnd: isize) {
         // The whole window is the drawing area: no title bar or frame of Windows' own (on
         // Windows 10 one could be left at the top, black, with clicks landing below the
         // pointer). Maximized, it's the monitor's work area, a pixel short.
+        if NO_CAPTION.load(std::sync::atomic::Ordering::Relaxed) {
+            // winit sets the style again now and then (focus, maximize): without the caption.
+            if msg == WM_STYLECHANGING && wp as i32 == GWL_STYLE {
+                unsafe { (*(lp as *mut STYLESTRUCT)).styleNew &= !(WS_CAPTION | WS_THICKFRAME) };
+            }
+            // Activation still goes on to winit, but Windows mustn't paint a title bar for it.
+            if msg == WM_NCACTIVATE {
+                unsafe { DefSubclassProc(h, msg, wp, -1) };
+                return 1;
+            }
+            if msg == WM_NCPAINT {
+                return 0;
+            }
+        }
         if msg == WM_NCCALCSIZE && wp != 0 {
             let p = lp as *mut NCCALCSIZE_PARAMS;
             if unsafe { IsZoomed(h) } != 0 {
@@ -6758,7 +6856,25 @@ fn keep_maximized_short(hwnd: isize) {
     let h = hwnd as HWND;
     unsafe {
         SetWindowSubclass(h, Some(proc), 1, 0);
+        // Intel's OpenGL (older chips): no title bar style, and kept off (see NO_CAPTION).
+        if NO_CAPTION.load(std::sync::atomic::Ordering::Relaxed) {
+            let style = GetWindowLongW(h, GWL_STYLE) as u32;
+            SetWindowLongW(h, GWL_STYLE, (style & !(WS_CAPTION | WS_THICKFRAME)) as i32);
+            window_log("Intel OpenGL: window without the title bar and sizing frame styles");
+        }
         SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        // Some Windows 10 graphics drivers keep putting the picture where the old frame had
+        // it (lower and to the right) until the window really changes size: so it does, by
+        // a pixel and back.
+        if IsZoomed(h) == 0 {
+            let mut wr: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut wr);
+            let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
+            let f = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, ww, wh + 1, f);
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, ww, wh, f);
+            window_log("resized by a pixel and back after the frame change");
+        }
     }
 }
 
@@ -6784,6 +6900,32 @@ fn resync_client_size(hwnd: isize, ctx: &egui::Context) {
     let ppp = ctx.pixels_per_point();
     let r = ctx.content_rect();
     let (w, hh) = ((c.right - c.left) as f32, (c.bottom - c.top) as f32);
+    // Where the drawing area starts, against the window: they should be the same corner. If
+    // Windows still keeps a title bar's room at the top (seen on Windows 10), the title bar
+    // style is taken off so there's no room for one.
+    let mut wr0: RECT = unsafe { std::mem::zeroed() };
+    let mut o = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    unsafe {
+        GetWindowRect(h, &mut wr0);
+        windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut o);
+    }
+    let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
+    window_log(&format!(
+        "window {},{} {}x{} | client at {},{} {}x{} | egui {}x{} @{ppp} | style {style:#x} zoomed {}",
+        wr0.left, wr0.top, wr0.right - wr0.left, wr0.bottom - wr0.top, o.x, o.y, w, hh, r.width(), r.height(), unsafe { IsZoomed(h) }
+    ));
+    if unsafe { IsZoomed(h) } == 0 && (o.y - wr0.top > 1 || o.x - wr0.left > 1) && style & WS_CAPTION == WS_CAPTION {
+        static STRIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !STRIPPED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            window_log("drawing area starts below the window's corner: taking the title bar style off");
+            unsafe {
+                SetWindowLongW(h, GWL_STYLE, (style & !(WS_CAPTION & !WS_BORDER)) as i32);
+                SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            ctx.request_repaint();
+            return;
+        }
+    }
     if w < 1.0 || hh < 1.0 || ((r.width() * ppp - w).abs() <= 2.0 && (r.height() * ppp - hh).abs() <= 2.0) {
         return;
     }
@@ -6805,6 +6947,80 @@ fn resync_client_size(hwnd: isize, ctx: &egui::Context) {
         }
     }
     ctx.request_repaint();
+}
+
+static LOG_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The graphics card OpenGL draws with.
+static GPU: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// What to send when the window draws wrong on someone's PC: the version, Windows', the
+/// screen scale, the window's sizes now and what the window log noted since it started.
+fn debug_info(hwnd: isize, ctx: &egui::Context) -> String {
+    let mut out = format!("SoundPuff {}\n", env!("CARGO_PKG_VERSION"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let q = |v: &str| {
+            std::process::Command::new("reg")
+                .args(["query", r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "/v", v])
+                .creation_flags(0x0800_0000)
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find(|l| l.contains(v)).map(|l| l.split_whitespace().skip(2).collect::<Vec<_>>().join(" ")))
+                .unwrap_or_default()
+        };
+        out.push_str(&format!("Windows: {} {} build {}.{}\n", q("ProductName"), q("DisplayVersion"), q("CurrentBuildNumber"), q("UBR")));
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        if hwnd != 0 {
+            let h = hwnd as windows_sys::Win32::Foundation::HWND;
+            let (mut wr, mut c): (RECT, RECT) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+            let mut o = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            unsafe {
+                GetWindowRect(h, &mut wr);
+                GetClientRect(h, &mut c);
+                windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut o);
+            }
+            let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
+            let ex = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32;
+            out.push_str(&format!(
+                "now: window {},{} {}x{} | client at {},{} {}x{} | style {style:#x} ex {ex:#x} zoomed {}\n",
+                wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top, o.x, o.y, c.right, c.bottom, unsafe { IsZoomed(h) }
+            ));
+        }
+    }
+    out.push_str(&format!("GPU: {}\n",GPU.get().map_or("?", |s| s.as_str())));
+    let r = ctx.content_rect();
+    out.push_str(&format!("egui: {}x{} points @ {} px/pt, native {:?}\n", r.width(), r.height(), ctx.pixels_per_point(), ctx.native_pixels_per_point()));
+    out.push_str("log:\n");
+    for l in LOG_LINES.lock().unwrap().iter() {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
+/// The window's sizes, for when it draws wrong on someone's PC: the first lines and every
+/// change, into window_log.txt beside the settings (kept short).
+#[cfg(not(windows))]
+fn window_log(_line: &str) {}
+
+#[cfg(windows)]
+fn window_log(line: &str) {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut last = LAST.lock().unwrap();
+    if *last == line || COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 60 {
+        return;
+    }
+    *last = line.to_string();
+    LOG_LINES.lock().unwrap().push(line.to_string());
+    let path = prefs_path().with_file_name("window_log.txt");
+    let fresh = COUNT.load(std::sync::atomic::Ordering::Relaxed) == 1;
+    let mut text = if fresh { format!("SoundPuff {}\n", env!("CARGO_PKG_VERSION")) } else { std::fs::read_to_string(&path).unwrap_or_default() };
+    text.push_str(line);
+    text.push('\n');
+    let _ = std::fs::write(path, text);
 }
 
 #[cfg(not(windows))]
@@ -6859,4 +7075,40 @@ fn gear(p: &egui::Painter, c: Pos2, col: Color32) {
     }
     p.circle_stroke(c, 5.8, Stroke::new(2.0, col));
     p.circle_filled(c, 2.0, col);
+}
+
+#[cfg(test)]
+mod font_center_tests {
+    use super::*;
+    /// Where "0H次" sits in its line for a font file, as a fraction of the size (+: high).
+    fn measure(path: &str, shift: f32) -> f32 {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("t".into(), Arc::new(font_file(path).unwrap().tweak(egui::FontTweak { y_offset_factor: shift, ..Default::default() })));
+        fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().insert(0, "t".into());
+        ctx.set_fonts(fonts);
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        let mut out = 0.0;
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let g = ui.ctx().fonts_mut(|f| f.layout_no_wrap("0H次".into(), FontId::proportional(100.0), Color32::WHITE));
+            let row = &g.rows[0];
+            let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+            for gl in &row.row.glyphs {
+                let t = row.pos.y + gl.pos.y + gl.uv_rect.offset.y;
+                top = top.min(t);
+                bottom = bottom.max(t + gl.uv_rect.size.y);
+            }
+            out = (row.pos.y + row.row.size.y / 2.0 - (top + bottom) / 2.0) / 100.0;
+        });
+        out
+    }
+    #[test]
+    #[ignore]
+    fn print_offsets() {
+        for p in ["C:/Windows/Fonts/NotoSansJP-Regular.ttf", "C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/meiryo.ttc"] {
+            let o = measure(p, 0.0);
+            let after = measure(p, o);
+            println!("{p}: off {o:.3}, after shifting {after:.3}");
+        }
+    }
 }

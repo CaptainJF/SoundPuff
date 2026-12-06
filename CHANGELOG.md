@@ -5,6 +5,26 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.13
+
+日本語
+- Windows 10 と古い Intel のグラフィックで、画面がずれて黒い帯やフチが出たり、下のバーが切れたりする問題を直しました
+- 文字がボタンやバーの上下中央に来るようにしました（Windows 10 で上にずれていたのを直しました）
+- 設定に「デバッグ情報をコピー」を追加しました（表示がおかしいときに送ってください）
+- メニューのスイッチに輪郭を付けて、オフでも見やすくしました
+
+English
+- Fixed the picture being offset on Windows 10 with older Intel graphics (a black strip or edge, the bottom bar cut off)
+- Text now sits in the vertical middle of buttons and bars (it sat high on Windows 10)
+- Added "Copy debug info" to settings, for when the window looks wrong
+- Menu switches have an outline, so they're easier to see when off
+
+한국어
+- Windows 10과 오래된 Intel 그래픽에서 화면이 어긋나 검은 띠나 테두리가 생기고 아래 바가 잘리던 문제를 고쳤습니다
+- 글자가 버튼과 바의 세로 가운데에 오도록 했습니다 (Windows 10에서 위로 치우치던 문제)
+- 설정에 "디버그 정보 복사"를 추가했습니다 (화면이 이상할 때 보내 주세요)
+- 메뉴 스위치에 테두리를 넣어 꺼져 있어도 잘 보이게 했습니다
+
 ## v0.1.12
 
 日本語
