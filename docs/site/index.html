@@ -9,7 +9,8 @@
 <meta property="og:description" content="A light native SoundCloud app for Windows and macOS.">
 <meta property="og:image" content="https://captainjf.github.io/SoundPuff/banner.png">
 <link rel="icon" href="img/logo.png">
-<link rel="stylesheet" href="site.css?v=5">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;800;900&family=Noto+Sans+KR:wght@400;500;700;800;900&display=swap">
+  <link rel="stylesheet" href="site.css?v=6">
 </head>
 <body>
 <div class="glow" aria-hidden="true"></div><canvas id="bgviz" aria-hidden="true"></canvas><div class="grain" aria-hidden="true"></div><div class="spot" aria-hidden="true"></div>
@@ -39,10 +40,10 @@
     <h1><span class="grad" data-t="h1a">SoundCloud を、</span><br><span data-t="h1b">ブラウザなしで。</span></h1>
     <p class="lead" data-t="lead">SoundPuff は Rust で作った、Windows と Mac 向けの軽い SoundCloud アプリです。ビジュアライザー、波形とコメント、ミニプレイヤー、好きな背景まで。</p>
     <div class="cta">
-      <a class="btn" id="dl-main" href="https://github.com/CaptainJF/SoundPuff/releases/latest"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 3v11.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6V3h2ZM5 19h14v2H5v-2Z"/></svg><span id="dl-label" data-t="dl_win">Windows 版をダウンロード</span></a>
+      <a class="btn" id="dl-main" href="#download"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 3v11.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6V3h2ZM5 19h14v2H5v-2Z"/></svg><span data-t="dl">ダウンロード</span></a>
       <a class="btn ghost" href="https://github.com/CaptainJF/SoundPuff" data-t="source">ソースを見る</a>
     </div>
-    <p class="fine"><span data-t="fine">無料 · アカウントなしでも聴けます · 非公式アプリ（SoundCloud とは無関係）</span> · <a href="#download" id="dl-other" data-t="other_os">Mac 版はこちら</a></p>
+    <p class="fine"><span data-t="fine">無料 · アカウントなしでも聴けます · 非公式アプリ（SoundCloud とは無関係）</span></p>
     <div class="tiltframe"><figure class="shot hero-shot" id="device">
       <div class="bar"><i></i><i></i><i></i><span>SoundPuff</span></div>
       <img src="img/nowplaying.jpg" alt="SoundPuff now playing">
@@ -177,7 +178,7 @@
   <a href="https://github.com/CaptainJF/SoundPuff">GitHub</a>
 </footer>
 
-<script src="gimmick.js?v=5"></script>
-<script src="site.js?v=5"></script>
+<script src="gimmick.js?v=6"></script>
+<script src="site.js?v=6"></script>
 </body>
 </html>

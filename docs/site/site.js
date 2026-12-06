@@ -11,7 +11,7 @@
       badge: "out now", notes: "What's new →",
       h1a: "SoundCloud,", h1b: "without the browser.",
       lead: "SoundPuff is a light SoundCloud app for Windows and Mac, written in Rust. Visualizers, waveform comments, a mini player, and any background you like.",
-      dl_win: "Download for Windows", dl_mac: "Download for Mac", source: "View source",
+      dl: "Download", dl_win: "Download for Windows", dl_mac: "Download for Mac", source: "View source",
       fine: "Free · Listen without an account · Unofficial (not affiliated with SoundCloud)",
       other_os: "Other platforms", other_win: "Windows version",
       st_size: "Installer size", st_browser_u: "", st_browser: "Browsers bundled inside", st_lang_u: "langs", st_lang: "日本語 · English · 한국어", st_os: "Windows 10/11 · macOS 11+",
@@ -45,7 +45,7 @@
       badge: "공개 중", notes: "업데이트 내용 →",
       h1a: "SoundCloud를,", h1b: "브라우저 없이.",
       lead: "SoundPuff는 Rust로 만든 Windows·Mac용 가벼운 SoundCloud 앱입니다. 비주얼라이저, 파형 댓글, 미니 플레이어, 원하는 배경까지.",
-      dl_win: "Windows용 다운로드", dl_mac: "Mac용 다운로드", source: "소스 보기",
+      dl: "다운로드", dl_win: "Windows용 다운로드", dl_mac: "Mac용 다운로드", source: "소스 보기",
       fine: "무료 · 계정 없이도 들을 수 있음 · 비공식 앱 (SoundCloud와 무관)",
       other_os: "다른 OS용", other_win: "Windows용",
       st_size: "설치 파일 크기", st_browser_u: "개", st_browser: "안에 들어 있는 브라우저", st_lang_u: "개 언어", st_lang: "日本語 · English · 한국어", st_os: "Windows 10/11 · macOS 11+",
@@ -102,8 +102,6 @@
   }
 
   function osLabels() {
-    document.getElementById("dl-label").textContent = T[lang][isMac ? "dl_mac" : "dl_win"];
-    document.getElementById("dl-other").textContent = T[lang][isMac ? "other_win" : "other_os"];
     document.getElementById(isMac ? "dl-mac" : "dl-win").classList.add("mine");
   }
 
@@ -153,8 +151,6 @@
     }
     if (mac) { document.getElementById("dl-mac").href = mac.browser_download_url; document.getElementById("mac-size").textContent = mb(mac); }
     if (zip) { document.getElementById("dl-zip").href = zip.browser_download_url; document.getElementById("zip-size").textContent = mb(zip); }
-    const main = isMac ? mac : win;
-    if (main) document.getElementById("dl-main").href = main.browser_download_url;
   }
 
   document.getElementById("copy-hash").addEventListener("click", (e) => {
