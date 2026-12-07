@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoundPuff Lyrics</title>
+<meta name="description" content="Lyrics added in SoundPuff by the artists who uploaded the songs.">
+<link rel="icon" href="../img/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../site.css?v=9">
+<style>
+main { max-width: 820px; margin: 0 auto; padding: 40px clamp(16px, 4vw, 32px) 80px; }
+h1 { font-size: clamp(26px, 4vw, 36px); margin: 0 0 6px; }
+.lead { color: var(--dim); margin: 0 0 28px; }
+.search { width: 100%; padding: 13px 18px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; outline: none; }
+.search:focus { border-color: var(--orange); }
+.list { margin-top: 22px; display: grid; gap: 4px; }
+.row { display: flex; gap: 14px; align-items: center; padding: 10px 12px; border-radius: 12px; }
+.row:hover { background: var(--card); }
+.row img, .head img { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; background: #222; flex: none; }
+.row .t { font-weight: 600; } .row .a, .muted { color: var(--dim); font-size: 14px; }
+.head { display: flex; gap: 22px; align-items: center; margin-bottom: 30px; }
+.head img { width: 140px; height: 140px; border-radius: 12px; }
+.head h1 { margin: 0; }
+.lyr { font-size: 19px; line-height: 1.9; white-space: pre-wrap; }
+.lyr .gap { height: 22px; }
+.back { display: inline-block; margin-bottom: 22px; color: var(--dim); }
+.listen { color: var(--orange2); }
+.acts { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.acts .btn { padding: 9px 18px; font-size: 15px; }
+.btn.ghost { background: var(--card); border: 1px solid var(--line); color: var(--text); box-shadow: none; }
+.hint { margin: -14px 0 26px; font-size: 13px; }
+@media (max-width: 560px) { .head { flex-direction: column; align-items: flex-start; } }
+</style>
+</head>
+<body>
+<div class="glow"></div>
+<header class="top">
+  <a class="brand" href="../"><img src="../img/logo.png" alt=""><span>SoundPuff</span></a>
+  <nav><a href="./">Lyrics</a></nav>
+</header>
+<main id="app"><p class="muted">読み込み中…</p></main>
+<script>
+// Lyrics added in SoundPuff by the songs' uploaders, from SoundPuff's lyrics API.
+const API = "https://soundpuff-lyrics.yokai-model-viewer.workers.dev";
+const app = document.getElementById("app");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const art = (u) => esc((u || "").replace("-large.", "-t300x300."));
+
+async function list(q) {
+  const r = await fetch(`${API}/api/lyrics${q ? "?q=" + encodeURIComponent(q) : ""}`);
+  const rows = r.ok ? await r.json() : [];
+  document.getElementById("rows").innerHTML = rows.length
+    ? rows.map((x) => `<a class="row" href="?id=${x.track_id}"><img src="${art(x.artwork)}" alt="" loading="lazy"><div><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}</div></div></a>`).join("")
+    : `<p class="muted">${q ? "見つかりませんでした。" : "まだありません。"}</p>`;
+}
+
+async function home() {
+  document.title = "SoundPuff Lyrics";
+  const q = new URLSearchParams(location.search).get("q") || "";
+  app.innerHTML = `<h1>SoundPuff Lyrics</h1><p class="lead">アーティスト本人がSoundPuffで付けた歌詞です。</p>
+    <input class="search" id="q" placeholder="曲名・アーティストで検索" value="${esc(q)}"><div class="list" id="rows"></div>`;
+  let timer;
+  document.getElementById("q").addEventListener("input", (e) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => list(e.target.value.trim()), 250);
+  });
+  list(q);
+}
+
+async function song(id) {
+  const r = await fetch(`${API}/api/lyrics/${id}`);
+  if (!r.ok) {
+    app.innerHTML = `<a class="back" href="./">← 一覧へ</a><p class="muted">この曲の歌詞はまだありません。</p>`;
+    return;
+  }
+  const x = await r.json();
+  document.title = `${x.title} - ${x.artist} | SoundPuff Lyrics`;
+  // The timed lines without their times; an empty one where the singing stops.
+  const lines = x.synced ? x.synced.split("\n").map((l) => l.replace(/^(\[\d+:\d+(?:\.\d+)?\])+/, "").trim()) : x.plain.split("\n");
+  app.innerHTML = `<a class="back" href="./">← 一覧へ</a>
+    <div class="head"><img src="${art(x.artwork)}" alt=""><div><h1>${esc(x.title)}</h1>
+    <div class="muted">${esc(x.artist)}</div>
+    <div class="acts"><a class="btn" href="soundpuff://open?url=${encodeURIComponent(x.permalink)}">SoundPuffで聴く</a>
+    <a class="btn ghost" href="${esc(x.permalink)}" target="_blank" rel="noopener">SoundCloudで聴く</a></div></div></div>
+    <p class="muted hint">「SoundPuffで聴く」はSoundPuffを入れたPCで開けます。まだの人は<a class="listen" href="../#download">こちら</a>から。</p>
+    <div class="lyr">${lines.map((l) => (l ? `<div>${esc(l)}</div>` : `<div class="gap"></div>`)).join("")}</div>`;
+}
+
+const id = new URLSearchParams(location.search).get("id");
+(id && /^\d+$/.test(id) ? song(id) : home()).catch(() => (app.innerHTML = `<p class="muted">読み込めませんでした。</p>`));
+</script>
+</body>
+</html>
