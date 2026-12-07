@@ -5347,7 +5347,10 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             (area.left() + content.right() - list_w) / 2.0
         };
         let mid = egui::lerp(left.center().x..=to, side_on);
-        let side = if lyr { side } else { side.min(((content.right() - list_w - mid) * 2.0 - 48.0).max(180.0)) };
+        // Only with the side panel out does the cover have to fit left of it (closed, it has
+        // the whole width, as before). Sized for where it ends up, not where it is mid-slide,
+        // so it only grows or shrinks, never dips on the way.
+        let side = if lyr { side } else { egui::lerp(side..=side.min(((content.right() - list_w - to) * 2.0 - 48.0).max(180.0)), side_on) };
         let art = Rect::from_min_size(pos2(mid - side / 2.0, top), Vec2::splat(side));
         self.np_art = art;
         self.draw_viz(&ctx, &p, area, art);
@@ -5928,7 +5931,18 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         self.lyr_admin = Some(false);
         let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::LyrAdmin(api.puff_admin().unwrap_or(false)));
+            // Right after start the sign-in may not be ready yet: try again for a while.
+            let mut on = false;
+            for _ in 0..12 {
+                match api.puff_admin() {
+                    Ok(a) => {
+                        on = a;
+                        break;
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_secs(5)),
+                }
+            }
+            let _ = tx.send(Msg::LyrAdmin(on));
             c.request_repaint();
         });
     }
