@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://captainjf.github.io/SoundPuff/sitemap.xml
