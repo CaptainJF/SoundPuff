@@ -42,6 +42,10 @@ pub struct Window {
 /// One song: its compressed segments (filled by the download thread) and decoded window.
 pub struct Song {
     init: Vec<u8>,
+    /// How its segments are packed.
+    kind: Kind,
+    /// The AES-128 key, when the stream is (plain HLS-)encrypted.
+    key: Option<Key>,
     /// Downloaded segments near the play position (`None`: not fetched, or dropped).
     segs: Mutex<Vec<Option<Arc<[u8]>>>>,
     /// Start of each segment (samples, all channels): from the playlist, made exact once decoded.
@@ -117,7 +121,7 @@ impl Song {
     }
 
     /// Keeps the window filled ahead of `pos`; restarts it where a seek lands outside it.
-    fn decode_loop(this: Weak<Self>, mut dec: Option<Box<dyn Decoder>>) {
+    fn decode_loop(this: Weak<Self>, mut dec: Option<Dec>) {
         let mut fmt = (0, 0);
         // Stops once the song is let go of (or cancelled).
         while let Some(s) = this.upgrade().filter(|s| !s.cancel.load(Ordering::Relaxed)) {
@@ -129,7 +133,7 @@ impl Song {
     }
 
     /// Decodes one more segment into the window if it needs one; false if there was nothing to do.
-    fn decode_step(&self, dec: &mut Option<Box<dyn Decoder>>, fmt: &mut (u16, u32)) -> bool {
+    fn decode_step(&self, dec: &mut Option<Dec>, fmt: &mut (u16, u32)) -> bool {
         let ahead = (AHEAD_SECS * self.per_sec()) as usize;
         {
             let p = self.pos.load(Ordering::Relaxed);
@@ -160,7 +164,7 @@ impl Song {
             let pcm = if seg.is_empty() {
                 Vec::new()
             } else {
-                decode_segment(&self.init, &seg, dec, fmt).unwrap_or_else(|e| {
+                decode_segment(&self.init, &seg, dec, fmt, self.kind).unwrap_or_else(|e| {
                     eprintln!("segment: {e}");
                     *dec = None;
                     Vec::new()
@@ -214,8 +218,12 @@ impl Song {
             drop(s); // not kept alive across the request
             let got = (0..3).find_map(|_| api.http.get(&url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).ok());
             let Some(s) = this.upgrade() else { return };
+            let got = got.and_then(|b| match &s.key {
+                Some(k) => k.open(i, &b),
+                None => Some(b.to_vec()),
+            });
             // A segment that never comes is played as silence rather than stopping the rest.
-            s.segs.lock().unwrap()[i] = Some(got.map_or_else(|| Arc::from(Vec::new()), |b| Arc::from(b.to_vec())));
+            s.segs.lock().unwrap()[i] = Some(got.map_or_else(|| Arc::from(Vec::new()), Arc::from));
             if i + 1 == s.count {
                 s.done.store(true, Ordering::Relaxed);
             }
@@ -305,7 +313,16 @@ struct Reader {
     /// Asked to fade out over this many frames (0: not); then (left, all).
     fade_req: Arc<AtomicUsize>,
     fade_out: Option<(usize, usize)>,
+    /// Where the song should go on from if nothing jumped (a seek, a gap of silence).
+    expect: usize,
+    /// Playing silence while the song downloads.
+    gap: bool,
+    /// Easing in after a jump, so the wave doesn't step and click: frames left.
+    ramp: usize,
 }
+
+/// About 8 ms: long enough to hide a jump in the wave, too short to hear as a fade.
+const DECLICK_SECS: f64 = 0.008;
 
 impl Reader {
     /// Adds the next stretch of the song, as it is stored, to `src` (false once it has all played).
@@ -314,12 +331,23 @@ impl Reader {
             return false;
         }
         let p = self.song.pos.load(Ordering::Relaxed);
+        let jumped = p != self.expect;
+        if jumped {
+            self.declick_out();
+        }
         let w = self.song.win.lock().unwrap();
         let (base, len) = (w.base, w.buf.len());
         if p >= base && p < base + len {
             let end = (p + 2048).min(base + len);
+            let from = self.src.len();
             self.src.extend(w.buf.range(p - base..end - base));
             drop(w);
+            if jumped || self.gap {
+                self.ramp = self.declick_len();
+            }
+            self.ease_in(from);
+            self.gap = false;
+            self.expect = end;
             // Only if no seek happened meanwhile.
             let _ = self.song.pos.compare_exchange(p, end, Ordering::Relaxed, Ordering::Relaxed);
             true
@@ -331,7 +359,45 @@ impl Reader {
             }
             let n = self.src.len() + 256 * self.song.channels as usize;
             self.src.resize(n, 0.0);
+            self.gap = true;
+            self.expect = p;
             true
+        }
+    }
+
+    fn declick_len(&self) -> usize {
+        ((self.song.rate as f64 * DECLICK_SECS) as usize).max(1)
+    }
+
+    /// Before a jump: what's still queued of the old place ends in a quick fade, not a cut.
+    fn declick_out(&mut self) {
+        let ch = self.song.channels.max(1) as usize;
+        let start = (self.sp as usize + 1) * ch;
+        if start >= self.src.len() {
+            return;
+        }
+        let n = self.declick_len().min((self.src.len() - start) / ch);
+        self.src.truncate(start + n * ch);
+        for (k, fr) in self.src[start..].chunks_mut(ch).enumerate() {
+            let g = 1.0 - (k + 1) as f32 / (n + 1) as f32;
+            fr.iter_mut().for_each(|x| *x *= g);
+        }
+    }
+
+    /// After a jump: the new place comes in over a few ms.
+    fn ease_in(&mut self, from: usize) {
+        if self.ramp == 0 {
+            return;
+        }
+        let ch = self.song.channels.max(1) as usize;
+        let all = self.declick_len();
+        for fr in self.src[from..].chunks_mut(ch) {
+            if self.ramp == 0 {
+                break;
+            }
+            let g = 1.0 - self.ramp as f32 / all as f32;
+            fr.iter_mut().for_each(|x| *x *= g);
+            self.ramp -= 1;
         }
     }
 
@@ -479,7 +545,19 @@ pub struct Player {
 
 impl Player {
     pub fn new() -> Result<Self> {
-        let mut sink = rodio::DeviceSinkBuilder::open_default_sink()?;
+        Self::new_on(None)
+    }
+
+    /// Playing on the output device with this id (see `output_devices`), else the default.
+    pub fn new_on(id: Option<&str>) -> Result<Self> {
+        use rodio::cpal::traits::{DeviceTrait, HostTrait};
+        let device = id.and_then(|want| {
+            rodio::cpal::default_host().output_devices().ok()?.find(|d| d.id().ok().is_some_and(|i| i.to_string() == want))
+        });
+        let mut sink = match device {
+            Some(d) => rodio::DeviceSinkBuilder::from_device(d)?.open_sink_or_fallback()?,
+            None => rodio::DeviceSinkBuilder::open_default_sink()?,
+        };
         sink.log_on_drop(false);
         let players = [rodio::Player::connect_new(sink.mixer()), rodio::Player::connect_new(sink.mixer())];
         Ok(Self {
@@ -512,6 +590,10 @@ impl Player {
             fade_in: (fi, fi.max(1)),
             fade_req,
             fade_out: None,
+            // Anything but where it is: starting mid-song eases in too.
+            expect: usize::MAX,
+            gap: false,
+            ramp: 0,
         }
     }
 
@@ -562,21 +644,7 @@ impl Player {
 /// Resolves the track's stream and starts loading it; returns once the first segment is
 /// decoded (so the format is known). The rest loads on the thread.
 pub fn load(api: Arc<Api>, track: &Track) -> Result<Arc<Song>> {
-    let playlist = api.playlist_url(track)?;
-    let m3u8 = api.http.get(&playlist).send()?.error_for_status()?.text()?;
-    // AAC streams have an init segment (EXT-X-MAP); MP3 ones don't need one.
-    let init_url = regex::Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#)?.captures(&m3u8).map(|c| c[1].to_string());
-    let mut segs: Vec<String> = Vec::new();
-    let mut durs: Vec<f64> = Vec::new();
-    let mut dur = 0.0;
-    for l in m3u8.lines() {
-        if let Some(d) = l.strip_prefix("#EXTINF:") {
-            dur = d.split(',').next().and_then(|d| d.trim().parse().ok()).unwrap_or(0.0);
-        } else if !l.is_empty() && !l.starts_with('#') {
-            segs.push(l.to_string());
-            durs.push(dur);
-        }
-    }
+    let Hls { init_url, segs, durs, key } = playlist(&api, track)?;
     // The init segment and the first media segment at once: two round trips become one.
     let first_url = segs.first().context(tl("区切りがありません"))?.clone();
     let get = |u: &str| -> Result<Vec<u8>> { Ok(api.http.get(u).send()?.error_for_status()?.bytes()?.to_vec()) };
@@ -586,9 +654,14 @@ pub fn load(api: Arc<Api>, track: &Track) -> Result<Arc<Song>> {
         (i.join().unwrap_or_else(|_| Err(anyhow::anyhow!("init"))), f)
     });
     let (init, first) = (init?, first?);
-    let mut dec: Option<Box<dyn Decoder>> = None;
+    let first = match &key {
+        Some(k) => k.open(0, &first).context("decrypt")?,
+        None => first,
+    };
+    let kind = Kind::of(track, &init, &first);
+    let mut dec: Option<Dec> = None;
     let mut fmt = (0u16, 0u32);
-    let pcm = decode_segment(&init, &first, &mut dec, &mut fmt)?;
+    let pcm = decode_segment(&init, &first, &mut dec, &mut fmt, kind)?;
     let (channels, rate) = fmt;
     let per = channels as f64 * rate as f64;
     let mut starts = vec![0usize];
@@ -600,6 +673,8 @@ pub fn load(api: Arc<Api>, track: &Track) -> Result<Arc<Song>> {
     let count = segs.len();
     let song = Arc::new(Song {
         init,
+        kind,
+        key,
         segs: Mutex::new(std::iter::once(Some(Arc::from(first))).chain(std::iter::repeat_n(None, count - 1)).collect()),
         starts: Mutex::new(starts),
         count,
@@ -617,23 +692,230 @@ pub fn load(api: Arc<Api>, track: &Track) -> Result<Arc<Song>> {
     Ok(song)
 }
 
+/// The whole song, mono at 16 kHz (for speech recognition), fetched and decoded in one go.
+pub fn decode_mono16k(api: &Api, track: &Track) -> Result<Vec<f32>> {
+    let Hls { init_url, segs, key, .. } = playlist(api, track)?;
+    let get = |u: &str| -> Result<Vec<u8>> { Ok(api.http.get(u).send()?.error_for_status()?.bytes()?.to_vec()) };
+    let init = init_url.as_deref().map_or_else(|| Ok(Vec::new()), get)?;
+    // A few at a time, in order.
+    let mut bytes: Vec<Vec<u8>> = Vec::new();
+    for chunk in segs.chunks(6) {
+        let got: Vec<Result<Vec<u8>>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = chunk.iter().map(|u| sc.spawn(|| get(u))).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("segment")))).collect()
+        });
+        for g in got {
+            let g = g?;
+            let i = bytes.len();
+            bytes.push(match &key {
+                Some(k) => k.open(i, &g).context("decrypt")?,
+                None => g,
+            });
+        }
+    }
+    let mut dec: Option<Dec> = None;
+    let mut fmt = (0u16, 0u32);
+    let mut pcm = Vec::new();
+    let kind = Kind::of(track, &init, bytes.first().map_or(&[][..], |b| b));
+    for b in &bytes {
+        pcm.extend(decode_segment(&init, b, &mut dec, &mut fmt, kind)?);
+    }
+    let (ch, rate) = (fmt.0.max(1) as usize, fmt.1.max(1) as f64);
+    let mono: Vec<f32> = pcm.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+    // Linear resampling is plenty for recognition.
+    let step = rate / 16000.0;
+    let n = (mono.len() as f64 / step) as usize;
+    Ok((0..n)
+        .map(|i| {
+            let x = i as f64 * step;
+            let k = x as usize;
+            let f = (x - k as f64) as f32;
+            let a = mono[k];
+            let b = *mono.get(k + 1).unwrap_or(&a);
+            a + (b - a) * f
+        })
+        .collect())
+}
+
+/// How a stream's segments are packed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    /// Fragmented MP4 (AAC), with an init segment.
+    Mp4,
+    Mp3,
+    /// MPEG-TS around ADTS AAC or MP3.
+    Ts,
+    /// Ogg Opus.
+    Opus,
+}
+
+impl Kind {
+    fn of(track: &Track, init: &[u8], first: &[u8]) -> Kind {
+        if first.first() == Some(&0x47) && first.get(188) .is_none_or(|b| *b == 0x47) {
+            Kind::Ts
+        } else if track.mime.contains("opus") || first.starts_with(b"OggS") {
+            Kind::Opus
+        } else if init.is_empty() && !first.get(4..8).is_some_and(|b| b == b"ftyp" || b == b"moof" || b == b"styp") {
+            Kind::Mp3
+        } else {
+            Kind::Mp4
+        }
+    }
+}
+
+/// The song's one decoder, so its state carries over between segments.
+pub enum Dec {
+    Sym(Box<dyn Decoder>),
+    Opus(opus_decoder::OpusDecoder, u16),
+}
+
+/// An HLS stream: its segments, and the key when it's AES-128 encrypted.
+struct Hls {
+    init_url: Option<String>,
+    segs: Vec<String>,
+    durs: Vec<f64>,
+    key: Option<Key>,
+}
+
+/// HLS's own AES-128 (not DRM): the key is served at a URL in the playlist.
+pub struct Key {
+    key: [u8; 16],
+    iv: Option<[u8; 16]>,
+    /// The first segment's sequence number (the IV when none is given).
+    seq: u64,
+}
+
+impl Key {
+    fn open(&self, i: usize, data: &[u8]) -> Option<Vec<u8>> {
+        use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+        let iv = self.iv.unwrap_or_else(|| [0u8; 16].map_or_seq(self.seq + i as u64));
+        let mut buf = data.to_vec();
+        let n = cbc::Decryptor::<aes::Aes128>::new(&self.key.into(), &iv.into()).decrypt_padded_mut::<Pkcs7>(&mut buf).ok()?.len();
+        buf.truncate(n);
+        Some(buf)
+    }
+}
+
+trait SeqIv {
+    fn map_or_seq(self, n: u64) -> [u8; 16];
+}
+impl SeqIv for [u8; 16] {
+    fn map_or_seq(mut self, n: u64) -> [u8; 16] {
+        self[8..].copy_from_slice(&n.to_be_bytes());
+        self
+    }
+}
+
+/// The track's playlist: follows a master playlist to its first variant, and fetches the key.
+fn playlist(api: &Api, track: &Track) -> Result<Hls> {
+    let mut url = api.playlist_url(track)?;
+    let mut m3u8 = api.http.get(&url).send()?.error_for_status()?.text()?;
+    let abs = |base: &str, u: &str| reqwest::Url::parse(base).and_then(|b| b.join(u)).map(|u| u.to_string()).unwrap_or_else(|_| u.to_string());
+    if m3u8.contains("#EXT-X-STREAM-INF")
+        && let Some(v) = m3u8.lines().skip_while(|l| !l.starts_with("#EXT-X-STREAM-INF")).find(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        url = abs(&url, v);
+        m3u8 = api.http.get(&url).send()?.error_for_status()?.text()?;
+    }
+    let init_url = regex::Regex::new(r#"#EXT-X-MAP:URI="([^"]+)""#)?.captures(&m3u8).map(|c| abs(&url, &c[1]));
+    let seq = regex::Regex::new(r"#EXT-X-MEDIA-SEQUENCE:(\d+)")?.captures(&m3u8).and_then(|c| c[1].parse().ok()).unwrap_or(0);
+    let key = match regex::Regex::new(r"#EXT-X-KEY:(.*)")?.captures(&m3u8) {
+        Some(c) if !c[1].contains("METHOD=NONE") => {
+            anyhow::ensure!(c[1].contains("METHOD=AES-128"), "{}", tl("保護された曲（DRM）です"));
+            let ku = regex::Regex::new(r#"URI="([^"]+)""#)?.captures(&c[1]).map(|u| abs(&url, &u[1])).context("key uri")?;
+            let iv = regex::Regex::new(r"IV=0[xX]([0-9a-fA-F]{32})")?.captures(&c[1]).map(|h| {
+                let mut iv = [0u8; 16];
+                for (k, b) in iv.iter_mut().enumerate() {
+                    *b = u8::from_str_radix(&h[1][k * 2..k * 2 + 2], 16).unwrap_or(0);
+                }
+                iv
+            });
+            let k = api.http.get(&ku).send()?.error_for_status()?.bytes()?;
+            anyhow::ensure!(k.len() == 16, "key length {}", k.len());
+            let mut key = [0u8; 16];
+            key.copy_from_slice(&k);
+            Some(Key { key, iv, seq })
+        }
+        _ => None,
+    };
+    let (mut segs, mut durs, mut dur) = (Vec::new(), Vec::new(), 0.0);
+    for l in m3u8.lines() {
+        if let Some(d) = l.strip_prefix("#EXTINF:") {
+            dur = d.split(',').next().and_then(|d| d.trim().parse().ok()).unwrap_or(0.0);
+        } else if !l.is_empty() && !l.starts_with('#') {
+            segs.push(abs(&url, l));
+            durs.push(dur);
+        }
+    }
+    Ok(Hls { init_url, segs, durs, key })
+}
+
+/// The audio inside MPEG-TS packets (the PES payloads of the first audio stream).
+fn unwrap_ts(ts: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ts.len());
+    let mut audio: Option<u16> = None;
+    for p in ts.chunks_exact(188) {
+        if p[0] != 0x47 {
+            continue;
+        }
+        let start = p[1] & 0x40 != 0;
+        let pid = u16::from(p[1] & 0x1f) << 8 | u16::from(p[2]);
+        let afc = (p[3] >> 4) & 3;
+        let mut o = 4;
+        if afc & 2 != 0 {
+            o += 1 + p[4] as usize;
+        }
+        if afc & 1 == 0 || o >= 188 {
+            continue;
+        }
+        let mut pl = &p[o..];
+        if start && pl.len() >= 9 && pl[..3] == [0, 0, 1] {
+            let sid = pl[3];
+            if audio.is_none() && (0xC0..=0xDF).contains(&sid) {
+                audio = Some(pid);
+            }
+            if audio != Some(pid) {
+                continue;
+            }
+            let h = 9 + pl[8] as usize;
+            if h > pl.len() {
+                continue;
+            }
+            pl = &pl[h..];
+        } else if audio != Some(pid) {
+            continue;
+        }
+        out.extend_from_slice(pl);
+    }
+    out
+}
+
 /// One media segment (with the init segment in front, for the reader), decoded with the
 /// song's one decoder so its state carries over between segments (no clicks at the joins).
-fn decode_segment(init: &[u8], seg: &[u8], dec: &mut Option<Box<dyn Decoder>>, fmt: &mut (u16, u32)) -> Result<Vec<f32>> {
-    let mut bytes = Vec::with_capacity(init.len() + seg.len());
-    bytes.extend_from_slice(init);
-    bytes.extend_from_slice(seg);
+fn decode_segment(init: &[u8], seg: &[u8], dec: &mut Option<Dec>, fmt: &mut (u16, u32), kind: Kind) -> Result<Vec<f32>> {
+    if kind == Kind::Opus {
+        return decode_opus(init, seg, dec, fmt);
+    }
+    let (bytes, ext) = match kind {
+        Kind::Ts => {
+            let a = unwrap_ts(seg);
+            // ADTS (AAC) starts FFF with layer 00; otherwise MPEG audio.
+            let adts = a.len() > 1 && a[0] == 0xFF && a[1] & 0xF6 == 0xF0;
+            (a, if adts { "aac" } else { "mp3" })
+        }
+        Kind::Mp3 => (seg.to_vec(), "mp3"),
+        _ => ([init, seg].concat(), "mp4"),
+    };
     let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
-    // No init segment means an MP3 stream.
-    hint.with_extension(if init.is_empty() { "mp3" } else { "mp4" });
+    hint.with_extension(ext);
     let mut format = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())?.format;
     let track = format.default_track().context(tl("トラックがありません"))?;
     let tid = track.id;
-    if dec.is_none() {
-        *dec = Some(symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?);
+    if !matches!(dec, Some(Dec::Sym(_))) {
+        *dec = Some(Dec::Sym(symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?));
     }
-    let dec = dec.as_mut().unwrap();
+    let Some(Dec::Sym(dec)) = dec.as_mut() else { unreachable!() };
     let mut out = Vec::new();
     loop {
         let pkt = match format.next_packet() {
@@ -652,6 +934,82 @@ fn decode_segment(init: &[u8], seg: &[u8], dec: &mut Option<Box<dyn Decoder>>, f
         out.extend_from_slice(sb.samples());
     }
     Ok(out)
+}
+
+/// Ogg Opus: the head (in the first segment, or the init one) says the channels; always 48 kHz.
+fn decode_opus(init: &[u8], seg: &[u8], dec: &mut Option<Dec>, fmt: &mut (u16, u32)) -> Result<Vec<f32>> {
+    let bytes = [init, seg].concat();
+    let mut r = ogg::PacketReader::new(Cursor::new(bytes));
+    let mut out = Vec::new();
+    let mut pcm = vec![0f32; 5760 * 2];
+    loop {
+        let pkt = match r.read_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(e) => {
+                if out.is_empty() {
+                    return Err(anyhow::anyhow!("ogg: {e}"));
+                }
+                break;
+            }
+        };
+        let d = &pkt.data;
+        if d.starts_with(b"OpusHead") {
+            let ch = d.get(9).copied().unwrap_or(2).clamp(1, 2) as u16;
+            if !matches!(dec, Some(Dec::Opus(_, c)) if *c == ch) {
+                *dec = Some(Dec::Opus(opus_decoder::OpusDecoder::new(48_000, ch as usize).map_err(|e| anyhow::anyhow!("opus: {e:?}"))?, ch));
+            }
+            continue;
+        }
+        if d.starts_with(b"OpusTags") {
+            continue;
+        }
+        if !matches!(dec, Some(Dec::Opus(..))) {
+            *dec = Some(Dec::Opus(opus_decoder::OpusDecoder::new(48_000, 2).map_err(|e| anyhow::anyhow!("opus: {e:?}"))?, 2));
+        }
+        let Some(Dec::Opus(o, ch)) = dec.as_mut() else { unreachable!() };
+        let n = o.decode_float(d, &mut pcm, false).map_err(|e| anyhow::anyhow!("opus: {e:?}"))?;
+        out.extend_from_slice(&pcm[..n * *ch as usize]);
+        *fmt = (*ch, 48_000);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod formats {
+    #[test]
+    fn aes_round_trip_with_sequence_iv() {
+        use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+        let key = [7u8; 16];
+        let mut iv = [0u8; 16];
+        iv[8..].copy_from_slice(&12u64.to_be_bytes());
+        let plain = b"hello segment data, longer than one block".to_vec();
+        let mut buf = plain.clone();
+        buf.resize(plain.len() + 16, 0);
+        let enc = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &iv.into()).encrypt_padded_mut::<Pkcs7>(&mut buf, plain.len()).unwrap().to_vec();
+        let k = super::Key { key, iv: None, seq: 10 };
+        assert_eq!(k.open(2, &enc).unwrap(), plain);
+        assert_ne!(k.open(1, &enc), Some(plain));
+    }
+
+    #[test]
+    fn ts_gives_the_audio_payload() {
+        let mut ts = Vec::new();
+        // PAT-ish packet on pid 0 (ignored), then an audio PES on pid 0x101 over two packets.
+        let mut p = vec![0x47, 0x40, 0x00, 0x10];
+        p.resize(188, 0xAB);
+        ts.extend(p);
+        let mut p = vec![0x47, 0x41, 0x01, 0x10, 0, 0, 1, 0xC0, 0, 0, 0x80, 0x80, 5, 1, 2, 3, 4, 5];
+        let body: Vec<u8> = (0..188 - p.len()).map(|i| i as u8).collect();
+        p.extend(&body);
+        ts.extend(p);
+        let mut p = vec![0x47, 0x01, 0x01, 0x10];
+        p.resize(188, 0xEE);
+        ts.extend(p);
+        let a = super::unwrap_ts(&ts);
+        assert_eq!(&a[..body.len()], &body[..]);
+        assert_eq!(a.len(), body.len() + 184);
+    }
 }
 
 #[cfg(test)]
@@ -678,4 +1036,62 @@ mod live {
         let w = song.win.lock().unwrap();
         assert!(w.buf.iter().any(|s| s.abs() > 0.01), "silent");
     }
+
+    /// Every stream SoundCloud offers for a track that isn't DRM: each must decode to sound.
+    /// SP_TRACK=<url> picks the track.
+    #[test]
+    #[ignore]
+    fn every_format_plays() {
+        let url = std::env::var("SP_TRACK").unwrap_or("https://soundcloud.com/forss/flickermood".into());
+        let api = Arc::new(crate::api::Api::new().unwrap());
+        let crate::api::Resolved::Track(t) = api.resolve(&url).unwrap() else { panic!("not a track") };
+        let j = api.get(&format!("{}/tracks/{}", crate::api::API, t.id)).unwrap();
+        let mut tried = 0;
+        for x in j["media"]["transcodings"].as_array().unwrap() {
+            let (proto, mime) = (x["format"]["protocol"].as_str().unwrap_or(""), x["format"]["mime_type"].as_str().unwrap_or(""));
+            if proto.contains("ctr") || proto.contains("cbc") || proto == "progressive" || mime.contains("mpegurl") {
+                println!("skip {proto} {mime}");
+                continue;
+            }
+            let mut t = t.clone();
+            t.transcoding = x["url"].as_str().map(String::from);
+            t.mime = mime.into();
+            match super::load(api.clone(), &t) {
+                Ok(song) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    let w = song.win.lock().unwrap();
+                    let loud = w.buf.iter().any(|s| s.abs() > 0.01);
+                    println!("{proto} {mime}: {} Hz x{} {} samples loud={loud}", song.rate, song.channels, w.buf.len());
+                    assert!(loud, "{proto} {mime} silent");
+                }
+                Err(e) => panic!("{proto} {mime}: {e:#}"),
+            }
+            tried += 1;
+        }
+        assert!(tried > 0);
+    }
+}
+
+/// An output device to play on: its id, and the name Windows' sound settings show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// The connected output devices.
+pub fn output_devices() -> Vec<OutputDevice> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let Ok(all) = rodio::cpal::default_host().output_devices() else { return Vec::new() };
+    let mut out: Vec<OutputDevice> = all
+        .filter_map(|d| {
+            let id = d.id().ok()?.to_string();
+            let desc = d.description().ok()?;
+            // "Speakers (Realtek(R) Audio)" rather than just "Speakers".
+            let name = desc.extended().first().cloned().unwrap_or_else(|| desc.name().to_owned());
+            Some(OutputDevice { id, name })
+        })
+        .collect();
+    out.dedup_by(|a, b| a.id == b.id);
+    out
 }

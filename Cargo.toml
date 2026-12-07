@@ -1,6 +1,6 @@
 [package]
 name = "soundcloud-rs"
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 description = "Native SoundCloud desktop client (prototype, no login)"
 
@@ -23,6 +23,12 @@ tao = "0.38.0"
 raw-window-handle = "0.6"
 sha2 = "0.10"
 discord-rich-presence = "1.1.0"
+resvg = { version = "0.45", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+opus-decoder = "0.1"
+ogg = "0.9"
+aes = "0.8"
+cbc = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell","Win32_Globalization"] }

@@ -5,6 +5,56 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.16
+
+日本語
+- 再生画面に歌詞を表示するようにしました（LRCLIB・Unison）。歌っている行が光り、単語ごとのタイミングにも対応。ズレはボタンで調整できます
+- 自分の曲に歌詞を登録できるようになりました。曲を流しながら行ごとにタイミングを付けられ、休み（B）、行の長押し移動、時刻の手入力、±0.1秒の調整に対応
+- 歌声を聞き取って時刻を自動で割り当てる機能を試験的に追加しました（初回に whisper.cpp と認識モデル 約490MB をダウンロードします）
+- 登録した歌詞は SoundPuff Lyrics（captainjf.github.io/SoundPuff/lyrics）に載ります。あとから修正・削除でき、LRCLIB にも送れます
+- 自分の曲ではない曲は、管理者に歌詞の登録をお願いできるようになりました
+- いいねのシャッフルが、読み込んだ分だけでなく、いいねした曲すべてから選ぶようになりました
+- 検索欄に SoundCloud のリンクを貼ると、その曲・アーティスト・プレイリストを開けるようにしました
+- 歌詞サイトの「SoundPuffで聴く」から、SoundPuff で曲を開けるようにしました
+- 暗号化 HLS（AES-128）、MPEG-TS、Opus の曲も再生できるようにしました。DRM 付きの曲は飛ばして、ブラウザで開けるようにしました
+- 再生先のデバイスを切り替えられるようにしました
+- 途中から再生したときやシークしたときの「プチッ」という音を減らしました
+- タスクバーを常に表示していると、最大化したときに画面がずれる問題を直しました
+- 画面幅が狭いときの表示と、再生画面のジャケットの位置を直しました
+- アイコンに Lucide（ISC ライセンス）を使っています
+
+English
+- Lyrics on the Now playing screen (LRCLIB, Unison): the sung line lights up, word by word where timed, with buttons to shift the timing
+- Add lyrics to your own songs: time each line while the song plays, with breaks (B), drag to reorder, typed-in times and 0.1 s nudges
+- Experimental: time the lines automatically by listening to the song (downloads whisper.cpp and a ~490 MB model the first time)
+- Lyrics you add go on SoundPuff Lyrics (captainjf.github.io/SoundPuff/lyrics), can be changed or removed later, and can also be sent to LRCLIB
+- For songs that aren't yours, ask the admin to add the lyrics
+- Shuffling your likes now picks from every liked song, not just the ones loaded so far
+- Paste a SoundCloud link into search to open that song, artist or playlist
+- "Listen in SoundPuff" on the lyrics site opens the song in the app
+- AES-128 encrypted HLS, MPEG-TS and Opus streams now play; DRM-protected songs are skipped, with a way to open them in the browser
+- Choose which device to play on
+- Fewer clicks when starting mid-song or seeking
+- Fixed the window being off when maximized with the taskbar always shown
+- Fixed the layout in narrow windows and the cover's place on Now playing
+- Icons are from Lucide (ISC licence)
+
+한국어
+- 재생 화면에 가사를 표시합니다(LRCLIB, Unison). 부르는 줄이 빛나고, 단어별 타이밍도 지원하며, 버튼으로 싱크를 조정할 수 있습니다
+- 내 곡에 가사를 등록할 수 있습니다. 곡을 들으며 줄마다 타이밍을 넣고, 쉬는 부분(B), 길게 눌러 줄 이동, 시간 직접 입력, ±0.1초 조정을 지원합니다
+- 노래를 듣고 시간을 자동으로 넣는 기능을 시험적으로 추가했습니다(처음에 whisper.cpp와 약 490MB 모델을 내려받습니다)
+- 등록한 가사는 SoundPuff Lyrics(captainjf.github.io/SoundPuff/lyrics)에 올라가며, 나중에 수정·삭제할 수 있고 LRCLIB에도 보낼 수 있습니다
+- 내 곡이 아닌 곡은 관리자에게 가사 등록을 요청할 수 있습니다
+- 좋아요 셔플이 불러온 곡만이 아니라 좋아요한 모든 곡에서 고릅니다
+- 검색창에 SoundCloud 링크를 붙여넣으면 그 곡·아티스트·플레이리스트를 엽니다
+- 가사 사이트의 "SoundPuff로 듣기"로 앱에서 곡을 엽니다
+- AES-128 암호화 HLS, MPEG-TS, Opus 곡도 재생합니다. DRM 곡은 건너뛰고 브라우저로 열 수 있습니다
+- 재생할 기기를 고를 수 있습니다
+- 중간부터 재생하거나 탐색할 때 나던 "딱" 소리를 줄였습니다
+- 작업 표시줄을 항상 표시할 때 최대화하면 화면이 어긋나던 문제를 고쳤습니다
+- 좁은 창의 화면과 재생 화면의 커버 위치를 고쳤습니다
+- 아이콘은 Lucide(ISC 라이선스)를 사용합니다
+
 ## v0.1.15
 
 日本語

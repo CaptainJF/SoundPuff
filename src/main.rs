@@ -17,6 +17,9 @@ mod emoji;
 mod player;
 mod spatial;
 mod viz;
+mod align;
+mod icons;
+mod lyrics;
 
 use crate::i18n::{tl, tlf};
 use std::collections::HashMap;
@@ -190,8 +193,28 @@ fn menu_fill() -> Color32 {
 }
 
 enum Msg {
+    /// Lyrics timed automatically (or why not).
+    LyrAuto { id: u64, got: Result<Vec<f64>, String> },
+    /// Whether this account is SoundPuff's lyrics admin.
+    LyrAdmin(bool),
+    /// Every liked song's id (for shuffling all of them); `start`: nothing's playing yet.
+    LikesAll { ids: Vec<u64>, start: bool },
+    /// The next liked songs of a shuffled Likes queue; `start`: play the first.
+    Pending { tracks: Vec<Track>, start: bool },
+    /// The lyrics sent with a request, for the admin's editor.
+    LyrRequested { id: u64, text: String },
+    /// A lyrics request went (or didn't).
+    LyrAsked { err: Option<String> },
+    /// Lyrics sent to LRCLIB (`Some`: why it failed).
+    LyricsSent { id: u64, err: Option<String> },
+    /// A song's lyrics looked up (None: not found, or the lookup failed).
+    Lyrics { id: u64, got: Vec<lyrics::Lyrics> },
+    /// A like sent from the app: refused, it goes back and the song's page opens instead.
+    Liked { id: u64, on: bool, permalink: String, ok: bool },
     /// A soundcloud.com link from a description, resolved (or not: then the browser opens it).
     Link { url: String, got: Result<api::Resolved, String> },
+    /// A soundpuff:// link was opened (from the lyrics site): the SoundCloud page it carries.
+    OpenUrl(String),
     /// Last session's queue, song and place, fetched again at startup.
     Resume { queue: Vec<Track>, index: usize, pos: f64 },
     /// `users`: the artists matching a new search (`None` when appending a page).
@@ -287,6 +310,7 @@ enum NpTab {
     Next,
     About,
     Comments,
+    Lyrics,
 }
 
 #[derive(PartialEq)]
@@ -300,6 +324,22 @@ enum View {
 struct App {
     api: Arc<Api>,
     player: Option<Player>,
+    /// The output device picked ("再生先"; None: the system's default), and its menu.
+    out_dev: Option<String>,
+    out_menu: Option<Vec<player::OutputDevice>>,
+    /// The lyrics being written for LRCLIB.
+    lyr_edit: Option<LyrEdit>,
+    /// SoundPuff's lyrics admin (None: not asked yet for this sign-in).
+    lyr_admin: Option<bool>,
+    /// The queue came from the account's Likes: shuffling it takes in every liked song.
+    likes_q: bool,
+    /// Liked songs still to come in a shuffled Likes queue (ids; fetched 50 at a time).
+    pending: Vec<u64>,
+    pending_loading: bool,
+    /// Shuffle was turned on in a Likes queue: fetch all the likes (next frame, with a context).
+    likes_reshuffle: bool,
+    /// The "ask for lyrics" window: (track, lyrics, note, sending).
+    lyr_ask: Option<(Track, String, String, bool)>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     query: String,
@@ -370,6 +410,27 @@ struct App {
     /// The track id being prefetched, so it isn't asked for twice.
     prefetching: Option<u64>,
     np_tab: NpTab,
+    /// The playing song's lyrics (None inside: LRCLIB has none), and which song is being
+    /// looked up.
+    lyrics: Option<(u64, Vec<lyrics::Lyrics>)>,
+    lyrics_loading: Option<u64>,
+    /// Which source's lyrics are shown (index into the list above).
+    lyrics_pick: usize,
+    /// How far the timed lyrics are scrolled (NaN: not yet placed), and until when a
+    /// scroll of the listener's own holds them there.
+    lyrics_scroll: f32,
+    lyrics_hold: f64,
+    /// Scroll moves under way: (when, how far, the line scrolled to).
+    lyrics_anims: Vec<(f64, f32, usize)>,
+    lyrics_at: Option<usize>,
+    /// The lyrics' area last frame (a resize re-places them).
+    lyrics_size: Vec2,
+    /// Seconds added to the song's time for lyrics (a setting).
+    lyrics_offset: f64,
+    /// Where now playing's cover is, so the lyrics can sit centred beside it.
+    np_art: Rect,
+    /// The widest lyric line beside the cover last frame (0: none shown), to centre the cover.
+    np_lyr_w: f32,
     /// The comments shown: whose (track id), them, the next page; and whether loading.
     comments: Option<(u64, Vec<Comment>, Option<String>)>,
     comments_loading: bool,
@@ -422,6 +483,8 @@ struct App {
     /// Full screen (now playing alone over the whole screen, as ytm-rs's), when the pointer
     /// last moved, and the volume before muting from the cover.
     fullscreen: bool,
+    /// The song that couldn't play because it's DRM-protected (its page, for the browser).
+    drm_link: Option<String>,
     /// The window's place before full screen, to go back to; the native window, to find its monitor.
     hwnd: isize,
     /// The media keys and the OS's media overlay (made once the window is there).
@@ -515,7 +578,8 @@ impl App {
         load_mark(&cc.egui_ctx);
 
         let (tx, rx) = unbounded();
-        let player = Player::new().map_err(|e| eprintln!("audio: {e}")).ok();
+        let out_dev = prefs_get("output").filter(|v| !v.is_empty() && v != "default");
+        let player = Player::new_on(out_dev.as_deref()).map_err(|e| eprintln!("audio: {e}")).ok();
         let query = std::env::var("SC_QUERY").unwrap_or_default();
         let shot = std::env::var("SC_SHOT").ok().map(|p| (p, std::env::var("SC_SHOT_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(8.0), false));
         let api = Arc::new(Api::new().expect("http client"));
@@ -523,6 +587,15 @@ impl App {
         let mut app = Self {
             api,
             player,
+            out_dev,
+            out_menu: None,
+            lyr_edit: None,
+            lyr_admin: None,
+            likes_q: false,
+            pending: Vec::new(),
+            pending_loading: false,
+            likes_reshuffle: false,
+            lyr_ask: None,
             tx,
             rx,
             query: query.clone(),
@@ -581,9 +654,21 @@ impl App {
             car_to: None,
             prefetch: None,
             prefetching: None,
+            lyrics: None,
+            lyrics_loading: None,
+            lyrics_pick: 0,
+            lyrics_scroll: f32::NAN,
+            lyrics_hold: 0.0,
+            lyrics_anims: Vec::new(),
+            lyrics_at: None,
+            lyrics_size: Vec2::ZERO,
+            np_art: Rect::NOTHING,
+            np_lyr_w: 0.0,
+            lyrics_offset: prefs_get("lyrics_offset").and_then(|v| v.parse().ok()).unwrap_or(0.0),
             np_tab: match std::env::var("SC_NPTAB").as_deref() {
                 Ok("about") => NpTab::About,
                 Ok("comments") => NpTab::Comments,
+                Ok("lyrics") => NpTab::Lyrics,
                 _ => NpTab::Next,
             },
             comments: None,
@@ -622,6 +707,7 @@ impl App {
             sleep_sub: false,
             np_notch_w: 0.0,
             fullscreen: std::env::var("SC_FULLSCREEN").is_ok(),
+            drm_link: None,
             hwnd: 0,
             media: None,
             discord: None,
@@ -692,12 +778,46 @@ impl App {
         app.restore_sign_in(&cc.egui_ctx);
         // Earlier downloads into the new folder, off the UI thread.
         std::thread::spawn(download::move_old);
+        // soundpuff:// links: the one it was started with, and those opened while it runs.
+        if let Some(u) = std::env::args().find_map(|a| deep_link(&a)) {
+            let _ = app.tx.send(Msg::OpenUrl(u));
+        }
+        {
+            let (tx, c) = (app.tx.clone(), cc.egui_ctx.clone());
+            std::thread::spawn(move || {
+                let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", LINK_PORT)) else { return };
+                for s in l.incoming().flatten() {
+                    use std::io::Read;
+                    let mut buf = Vec::new();
+                    let _ = s.take(4096).read_to_end(&mut buf);
+                    if let Some(u) = deep_link(String::from_utf8_lossy(&buf).trim()) {
+                        let _ = tx.send(Msg::OpenUrl(u));
+                        c.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        c.request_repaint();
+                    }
+                }
+            });
+        }
         app
     }
 
     fn search(&mut self, ctx: &egui::Context, query: String, more: Option<String>) {
         if query.trim().is_empty() {
             return;
+        }
+        // A pasted SoundCloud link opens what it points to (the share link's ?si=… dropped).
+        if more.is_none() {
+            let q = query.trim();
+            let bare = q.split("://").nth(1).unwrap_or(q).to_ascii_lowercase();
+            let host = bare.split('/').next().unwrap_or("");
+            if !q.contains(char::is_whitespace) && (host == "soundcloud.com" || host.ends_with(".soundcloud.com") || host == "snd.sc") {
+                let mut url = if q.contains("://") { q.to_string() } else { format!("https://{q}") };
+                if !host.starts_with("on.") && let Some(i) = url.find('?') {
+                    url.truncate(i);
+                }
+                self.open_link(ctx, url);
+                return;
+            }
         }
         self.searching = true;
         self.error = None;
@@ -998,6 +1118,18 @@ impl App {
             eprintln!("play #{index} at {:.1}s", self.started.elapsed().as_secs_f64());
         }
         let Some(track) = self.queue.get(index).cloned() else { return };
+        self.drm_link = None;
+        // Protected songs can't be played here: on to the next one, or say so with a way to the site.
+        if track.drm {
+            if index + 1 < self.queue.len() {
+                self.play(ctx, index + 1);
+                self.toast = Some((tlf(tl("「{}」は保護された曲なので飛ばしました"), &[&track.title]), Instant::now()));
+            } else {
+                self.error = Some(tlf(tl("「{}」は保護された曲（DRM）なので、SoundPuffでは再生できません"), &[&track.title]));
+                self.drm_link = Some(track.permalink.clone()).filter(|l| !l.is_empty());
+            }
+            return;
+        }
         if let Some(old) = self.song.take() {
             old.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1030,8 +1162,49 @@ impl App {
         });
     }
 
+    /// A new queue (anything but a shuffled Likes one, which says so after).
+    fn set_queue(&mut self, q: Vec<Track>) {
+        self.queue = q;
+        self.likes_q = false;
+        self.pending.clear();
+        self.pending_loading = false;
+    }
+
+    /// Shuffle over all the account's likes, not just the ones the page has loaded:
+    /// their ids at once, then the songs 50 at a time as the queue gets near its end.
+    fn shuffle_likes(&mut self, ctx: &egui::Context, start: bool) {
+        self.likes_q = true;
+        let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            match api.liked_reposted() {
+                Ok((ids, _)) => {
+                    let _ = tx.send(Msg::LikesAll { ids, start });
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Toast(tlf(tl("再生できませんでした: {}"), &[&e])));
+                }
+            }
+            c.request_repaint();
+        });
+    }
+
+    fn load_pending(&mut self, ctx: &egui::Context, start: bool) {
+        if !self.likes_q || self.pending_loading || self.pending.is_empty() {
+            return;
+        }
+        self.pending_loading = true;
+        let n = self.pending.len().min(50);
+        let ids: Vec<u64> = self.pending.drain(..n).collect();
+        let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let tracks = api.tracks_by_ids(&ids).unwrap_or_default();
+            let _ = tx.send(Msg::Pending { tracks, start });
+            c.request_repaint();
+        });
+    }
+
     fn play_from_list(&mut self, ctx: &egui::Context, index: usize) {
-        self.queue = self.tracks.clone();
+        self.set_queue(self.tracks.clone());
         if self.shuffle {
             // The chosen song first, the rest after it in random order.
             let picked = self.queue.remove(index);
@@ -1077,7 +1250,7 @@ impl App {
                     // Only if nothing's been started meanwhile.
                     if self.current.is_none() && !self.loading {
                         self.seek_on_start = Some((queue[index].id, pos));
-                        self.queue = queue;
+                        self.set_queue(queue);
                         self.start_paused = true;
                         self.play(ctx, index);
                     }
@@ -1227,7 +1400,7 @@ impl App {
                         self.card_loading = false;
                         self.home_tracks = tracks;
                         if std::mem::take(&mut self.card_autoplay) && !self.home_tracks.is_empty() {
-                            self.queue = self.home_tracks.clone();
+                            self.set_queue(self.home_tracks.clone());
                             self.play(ctx, 0);
                         }
                     }
@@ -1278,6 +1451,18 @@ impl App {
                     self.updating = false;
                     self.toast = Some((tlf(tl("アップデートできませんでした: {}"), &[&e]), Instant::now()));
                 }
+                Msg::Liked { id, on, permalink, ok } => {
+                    if ok {
+                        self.toast = Some((if on { tl("いいねしました") } else { tl("いいねを取り消しました") }.into(), Instant::now()));
+                    } else {
+                        if on {
+                            self.liked.remove(&id);
+                        } else {
+                            self.liked.insert(id);
+                        }
+                        self.open_on_site(&permalink, if on { tl("いいね") } else { tl("いいねの取り消し") });
+                    }
+                }
                 Msg::Toast(t) => {
                     // A download done: the Downloads tab, if it's up, shows it at once.
                     if t.starts_with(tl("ダウンロードしました")) {
@@ -1287,7 +1472,7 @@ impl App {
                 }
                 Msg::PlayList(v, at) => {
                     self.toast = None;
-                    self.queue = v;
+                    self.set_queue(v);
                     self.play(ctx, at);
                 }
                 Msg::Related(id, v) => {
@@ -1301,7 +1486,7 @@ impl App {
                     }
                 }
                 Msg::Station(v) => {
-                    self.queue = v;
+                    self.set_queue(v);
                     self.play(ctx, 0);
                     self.toast = Some((tl("ステーションを再生しています").into(), Instant::now()));
                 }
@@ -1334,6 +1519,13 @@ impl App {
                     self.card_loading = false;
                     self.searching = false;
                     self.error = Some(e);
+                }
+                Msg::OpenUrl(url) => {
+                    // Only SoundCloud's own pages; anything else that comes in is dropped.
+                    let host = url.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").to_ascii_lowercase();
+                    if url.starts_with("https://") && (host == "soundcloud.com" || host == "m.soundcloud.com") {
+                        self.open_link(ctx, url);
+                    }
                 }
                 Msg::Link { url, got } => match got {
                     Ok(api::Resolved::Track(t)) => {
@@ -1414,6 +1606,96 @@ impl App {
                     if std::mem::take(&mut self.autoplay_np) {
                         self.np_open = true;
                     }
+                }
+                Msg::LyrAdmin(on) => self.lyr_admin = Some(on),
+                Msg::LikesAll { ids, start } if self.likes_q => {
+                    // What's played and playing stays; everything else liked comes after, shuffled.
+                    let keep = self.current.map_or(0, |i| i + 1).min(self.queue.len());
+                    self.queue.truncate(keep);
+                    let seen: std::collections::HashSet<u64> = self.queue.iter().map(|t| t.id).collect();
+                    let mut ids: Vec<u64> = ids.into_iter().filter(|id| !seen.contains(id)).collect();
+                    shuffle_vec(&mut ids);
+                    self.pending = ids;
+                    self.pending_loading = false;
+                    self.load_pending(ctx, start);
+                }
+                Msg::Pending { tracks, start } if self.likes_q => {
+                    self.pending_loading = false;
+                    let at = self.queue.len();
+                    self.queue.extend(tracks);
+                    if start && at < self.queue.len() {
+                        self.play(ctx, at);
+                    }
+                }
+                Msg::LikesAll { .. } | Msg::Pending { .. } => {}
+                Msg::LyrRequested { id, text } => {
+                    if let Some(e) = self.lyr_edit.as_mut().filter(|e| e.id == id && e.text.trim().is_empty()) {
+                        e.text = text;
+                        e.dirty = true;
+                    }
+                }
+                Msg::LyrAsked { err } => match err {
+                    None => {
+                        self.lyr_ask = None;
+                        self.toast = Some((tl("依頼を送りました。登録されたら歌詞が出ます").into(), Instant::now()));
+                    }
+                    Some(e) => {
+                        if let Some(a) = &mut self.lyr_ask {
+                            a.3 = false;
+                        }
+                        self.toast = Some((format!("{}: {e}", tl("依頼を送れませんでした")), Instant::now()));
+                    }
+                },
+                Msg::LyrAuto { id, got } => {
+                    if let Some(e) = self.lyr_edit.as_mut().filter(|e| e.id == id) {
+                        e.auto = None;
+                        match got {
+                            Ok(t) if t.len() == e.times.len() => {
+                                e.times = t.into_iter().map(Some).collect();
+                                e.dirty = true;
+                                e.scroll = 0.0;
+                                self.toast = Some((tl("自動で割り当てました。ずれている行は直してください").into(), Instant::now()));
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                eprintln!("lyrics: auto: {err}");
+                                self.toast = Some((tl("自動割り当てに失敗しました").into(), Instant::now()));
+                            }
+                        }
+                    }
+                }
+                Msg::LyricsSent { id, err } => match err {
+                    None => {
+                        let removed = self.lyr_edit.as_ref().is_some_and(|e| e.lines().is_empty());
+                        self.lyr_edit = None;
+                        let mut all = lyr_drafts();
+                        if let Some(m) = all.as_object_mut() {
+                            m.remove(&id.to_string());
+                        }
+                        let _ = std::fs::write(lyr_drafts_path(), all.to_string());
+                        self.toast = Some((if removed { tl("歌詞サイトから削除しました") } else { tl("歌詞を登録しました。歌詞サイトにも載りました") }.into(), Instant::now()));
+                        if self.lyrics.as_ref().is_some_and(|(i, _)| *i == id) {
+                            self.lyrics = None;
+                        }
+                    }
+                    Some(e) => {
+                        eprintln!("lyrics: publish: {e}");
+                        if let Some(ed) = &mut self.lyr_edit {
+                            ed.sending = false;
+                            ed.confirm = false;
+                        }
+                        self.toast = Some((format!("{}: {e}", tl("歌詞を登録できませんでした")), Instant::now()));
+                    }
+                },
+                Msg::Lyrics { id, got } => {
+                    if self.lyrics_loading == Some(id) {
+                        self.lyrics_loading = None;
+                    }
+                    self.lyrics = Some((id, got));
+                    self.lyrics_pick = 0;
+                    self.lyrics_scroll = f32::NAN;
+                    self.lyrics_hold = 0.0;
+                    self.lyrics_anims.clear();
                 }
                 Msg::Comments { id, list, next, append } => {
                     self.comments_loading = false;
@@ -1962,6 +2244,81 @@ impl App {
     }
 
     /// The bell's panel: who followed, liked, reposted or commented, newest first.
+    /// "再生先": the output devices, the one playing on checked. Picking one moves the song
+    /// there and carries on from where it was.
+    fn output_menu(&mut self, ctx: &egui::Context, at: Pos2) {
+        let devices = self.out_menu.clone().unwrap_or_default();
+        let mut pick: Option<Option<String>> = None;
+        let w = 320.0;
+        let h = 44.0 + 36.0 * (devices.len() + 1) as f32 + 16.0;
+        let area = egui::Area::new(egui::Id::unique("output-menu")).order(egui::Order::Foreground).fixed_pos(pos2(at.x - w + 40.0, at.y - 30.0 - h));
+        let inner = area.show(ctx, |ui| {
+            egui::Frame::NONE.fill(menu_fill()).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, ink(20))).inner_margin(8).shadow(egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(120) }).show(ui, |ui| {
+                ui.set_width(w - 16.0);
+                let (hd, _) = ui.allocate_exact_size(vec2(w - 16.0, 34.0), Sense::hover());
+                ui.painter().text(pos2(hd.left() + 8.0, hd.center().y), egui::Align2::LEFT_CENTER, tl("再生先"), bold(14.5), text());
+                let rows = std::iter::once((None, tl("既定のデバイス").to_string())).chain(devices.iter().map(|d| (Some(d.id.clone()), d.name.clone())));
+                for (id, name) in rows {
+                    let (r, resp) = ui.allocate_exact_size(vec2(w - 16.0, 36.0), Sense::click());
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(r, CornerRadius::same(8), ink(12));
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let on = id == self.out_dev;
+                    output_icon(p, pos2(r.left() + 20.0, r.center().y), if on { accent() } else { dim() });
+                    let name = elide(&name, w - 100.0, 13.5);
+                    p.text(pos2(r.left() + 42.0, r.center().y), egui::Align2::LEFT_CENTER, name, FontId::proportional(13.5), if on { text() } else { dim() });
+                    if on {
+                        let c = pos2(r.right() - 18.0, r.center().y);
+                        p.line_segment([c + vec2(-5.0, 0.0), c + vec2(-1.5, 3.5)], Stroke::new(2.0, accent()));
+                        p.line_segment([c + vec2(-1.5, 3.5), c + vec2(5.0, -4.0)], Stroke::new(2.0, accent()));
+                    }
+                    if resp.clicked() {
+                        pick = Some(id);
+                    }
+                }
+            });
+        });
+        if let Some(id) = pick {
+            self.out_menu = None;
+            if id != self.out_dev {
+                self.set_output(id);
+            }
+        } else if ctx.input(|i| i.pointer.any_click()) && !inner.response.hovered() && !ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| Rect::from_center_size(at, vec2(30.0, 30.0)).contains(p)) {
+            self.out_menu = None;
+        }
+    }
+
+    /// Plays on another output device, carrying on from where the song was.
+    fn set_output(&mut self, id: Option<String>) {
+        match Player::new_on(id.as_deref()) {
+            Ok(pl) => {
+                if let Some(old) = self.player.take() {
+                    old.stop();
+                }
+                pl.set_volume(self.volume);
+                pl.set_spatial(self.spatial);
+                pl.set_speed(SPEEDS[self.speed_i]);
+                pl.set_eq(self.eq_i);
+                if let Some(song) = &self.song {
+                    pl.start(song.clone());
+                    if self.paused {
+                        pl.set_paused(true);
+                    }
+                }
+                self.player = Some(pl);
+                self.out_dev = id;
+                self.save_prefs();
+                self.toast = Some((tl("再生先を切り替えました").into(), Instant::now()));
+            }
+            Err(e) => {
+                eprintln!("audio: {e}");
+                self.toast = Some((tl("このデバイスでは再生できませんでした").into(), Instant::now()));
+            }
+        }
+    }
+
     fn notes_popup(&mut self, ui: &mut egui::Ui, bell: Pos2) {
         let ctx = ui.ctx().clone();
         let notes = self.notes.clone();
@@ -2242,7 +2599,7 @@ impl App {
             ui.add_space(24.0);
         });
         if let Some(i) = play {
-            self.queue = self.home_tracks.clone();
+            self.set_queue(self.home_tracks.clone());
             self.play(&ctx, i);
         }
     }
@@ -2435,7 +2792,7 @@ impl App {
             }
             Some(Pick::Hit(Hit::Track(t))) => {
                 self.sugg_open = false;
-                self.queue = vec![t];
+                self.set_queue(vec![t]);
                 self.play(&ctx, 0);
             }
             None => {
@@ -2571,6 +2928,7 @@ impl App {
         let mut tab = None;
         let mut more = false;
         let mut play_likes = None;
+        let mut shuffle_likes = false;
         let mut play_dl: Option<usize> = None;
         let tracks = self.lib_tracks.clone();
         let cards = self.lib_cards.clone();
@@ -2641,6 +2999,13 @@ impl App {
                         let (r, _) = ui.allocate_exact_size(vec2(full, 48.0), Sense::hover());
                         if self.play_all_button(ui, Rect::from_min_size(pos2(r.left() + PAD, r.top() + 4.0), vec2(118.0, 36.0)), "lib-play") {
                             play = Some(0);
+                        }
+                        // Every liked song, not just those loaded on the page.
+                        if lib == Lib::Likes {
+                            let br = Rect::from_min_size(pos2(r.left() + PAD + 130.0, r.top() + 4.0), vec2(118.0, 36.0));
+                            if ui.put(br, egui::Button::new(RichText::new(tl("シャッフル")).strong()).corner_radius(18)).on_hover_text(tl("いいねした曲すべてからシャッフル再生")).clicked() {
+                                shuffle_likes = true;
+                            }
                         }
                     }
                     for (i, t) in tracks.iter().enumerate() {
@@ -2767,15 +3132,26 @@ impl App {
             });
         }
         if let (Some(i), Some(ov)) = (play_likes, &self.overview) {
-            self.queue = ov.likes.clone();
+            self.set_queue(ov.likes.clone());
             self.play(&ctx, i);
         }
         if more {
             self.library_more(&ctx, lib);
         }
         if let Some(i) = play {
-            self.queue = self.lib_tracks.clone();
+            self.set_queue(self.lib_tracks.clone());
             self.play(&ctx, i);
+            if lib == Lib::Likes {
+                self.likes_q = true;
+                if self.shuffle {
+                    self.shuffle_likes(&ctx, false);
+                }
+            }
+        }
+        if shuffle_likes {
+            self.shuffle = true;
+            self.set_queue(Vec::new());
+            self.shuffle_likes(&ctx, true);
         }
     }
 
@@ -2881,7 +3257,7 @@ impl App {
             self.toggle_pause();
         }
         if let Some(i) = play {
-            self.queue = items.iter().map(|f| f.track.clone()).collect();
+            self.set_queue(items.iter().map(|f| f.track.clone()).collect());
             self.play(&ctx, i);
         }
         if more {
@@ -3132,8 +3508,26 @@ impl App {
         let label = i18n::source(label);
         match label {
             "いいね" | "いいねを取り消す" => {
+                // Sent from here; if SoundCloud refuses it, the song's page opens instead.
                 let on = !liked;
-                self.open_on_site(&t.permalink, if on { tl("いいね") } else { tl("いいねの取り消し") });
+                if me == 0 {
+                    self.open_on_site(&t.permalink, if on { tl("いいね") } else { tl("いいねの取り消し") });
+                } else {
+                    if on {
+                        self.liked.insert(id);
+                    } else {
+                        self.liked.remove(&id);
+                    }
+                    let (api, tx, c, permalink) = (self.api.clone(), self.tx.clone(), ctx2.clone(), t.permalink.clone());
+                    std::thread::spawn(move || {
+                        let res = api.set_like(me, id, on);
+                        if let Err(e) = &res {
+                            eprintln!("like: {e}");
+                        }
+                        let _ = tx.send(Msg::Liked { id, on, permalink, ok: res.is_ok() });
+                        c.request_repaint();
+                    });
+                }
             }
             "リポスト" | "リポストを取り消す" => {
                 let on = !reposted;
@@ -3259,7 +3653,7 @@ impl App {
         let accent = ACCENTS.iter().find(|a| a.1 == self.accent_v).map_or_else(|| format!("#{:06x}", self.accent_v), |a| a.0.to_string());
         let accent2 = self.accent2_v.map_or_else(|| "auto".to_string(), |v| format!("#{v:06x}"));
         let look = format!("dark={}\naccent={accent}\naccent2={accent2}\ngradient={}\n", DARK[self.dark_i.min(DARK.len() - 1)].key, onoff(self.gradient));
-        let _ = std::fs::write(prefs_path(), look + &format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\nmini={}\nspeed={}\neq={}\nxfade={}\nautoplay={}\nwave_comments={}\nwave={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused), if self.mini_square { "square" } else { "wide" }, self.speed_i, self.eq_i, self.xfade_i, onoff(self.related_on), onoff(self.wave_comments), onoff(self.wave_on)));
+        let _ = std::fs::write(prefs_path(), look + &format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\nmini={}\nspeed={}\neq={}\nxfade={}\nautoplay={}\nwave_comments={}\nwave={}\nlyrics_offset={:.1}\noutput={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused), if self.mini_square { "square" } else { "wide" }, self.speed_i, self.eq_i, self.xfade_i, onoff(self.related_on), onoff(self.wave_comments), onoff(self.wave_on), self.lyrics_offset, self.out_dev.as_deref().unwrap_or("default")));
     }
 
     /// The dark palettes, the accent colour and the gradient, in settings. True if changed.
@@ -3665,7 +4059,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             }
             x -= NOTCH_BUTTON.x + 2.0;
             let comments = if track.comments > 0 { tlf(tl("コメント {}"), &[&fmt_count(track.comments)]) } else { tl("コメント").into() };
-            for (tab, label) in [(NpTab::Comments, comments.as_str()), (NpTab::About, tl("概要")), (NpTab::Next, tl("次に再生"))] {
+            for (tab, label) in [(NpTab::Comments, comments.as_str()), (NpTab::About, tl("概要")), (NpTab::Lyrics, tl("歌詞")), (NpTab::Next, tl("次に再生"))] {
                 let font = bold(12.5);
                 let w = ep.layout_no_wrap(label.to_string(), font.clone(), text()).size().x + 22.0;
                 let r = Rect::from_min_max(pos2(x - w, band.top()), pos2(x, band.bottom()));
@@ -4789,7 +5183,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         }
                 if shuffle_all && !self.tracks.is_empty() {
             self.shuffle = true;
-            self.queue = self.tracks.clone();
+            self.set_queue(self.tracks.clone());
             shuffle_vec(&mut self.queue);
             self.play(&ctx, 0);
         } else if let Some(i) = play {
@@ -4941,7 +5335,21 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let side = (left.height() - 100.0 - extra).min(left.width()).clamp(180.0, 600.0);
         let block = side + 84.0 + extra;
         let top = left.top() + ((left.height() - block) / 2.0).max(0.0);
-        let art = Rect::from_min_size(pos2(left.center().x - side / 2.0, top), Vec2::splat(side));
+        // With the side panel out, the cover sits midway between the window's edge and the
+        // panel's text, the same room on both sides.
+        // The lyrics sit in the room right of the cover (centred there), so their left edge
+        // moves with it: the cover's place is solved so the two gaps come out equal.
+        let lyr = self.np_tab == NpTab::Lyrics && self.np_lyr_w > 0.0;
+        let to = if lyr {
+            let x = (2.0 * area.left() + content.right() + 40.0 - side + 24.0 - self.np_lyr_w) / 3.0;
+            x.max(area.left() + 24.0) + side / 2.0
+        } else {
+            (area.left() + content.right() - list_w) / 2.0
+        };
+        let mid = egui::lerp(left.center().x..=to, side_on);
+        let side = if lyr { side } else { side.min(((content.right() - list_w - mid) * 2.0 - 48.0).max(180.0)) };
+        let art = Rect::from_min_size(pos2(mid - side / 2.0, top), Vec2::splat(side));
+        self.np_art = art;
         self.draw_viz(&ctx, &p, area, art);
         for k in 1..=6 {
             let r = art.expand(k as f32 * 4.0).translate(vec2(0.0, 10.0));
@@ -5005,6 +5413,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             NpTab::Next => {}
             NpTab::About => return self.np_about(ui, list, &track),
             NpTab::Comments => return self.np_comments(ui, list, &track),
+            NpTab::Lyrics => return self.np_lyrics(ui, list, &track),
         }
         // Up next: the queue from the song playing, which is first and lit.
         let mut clicked = None;
@@ -5172,6 +5581,1177 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
     }
 
     /// Now playing's About: the numbers, then the uploader's description.
+    /// The lyrics beside the cover. Timed ones follow the song: the line being sung is lit
+    /// (word by word when the lyrics are timed that finely) and glided to, the others fade
+    /// with distance; a click on a line goes there. Below: the sources, copy, and timing.
+    fn np_lyrics(&mut self, ui: &mut egui::Ui, list: Rect, t: &Track) {
+        self.np_lyr_w = 0.0;
+        if self.lyr_syncing() {
+            return self.lyr_sync(ui, list);
+        }
+        let ctx = ui.ctx().clone();
+        let have = self.lyrics.as_ref().is_some_and(|(id, _)| *id == t.id);
+        if !have && self.lyrics_loading != Some(t.id) {
+            self.lyrics_loading = Some(t.id);
+            let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
+            let (id, artist, title, secs) = (t.id, t.artist.clone(), t.title.clone(), t.duration_ms as f64 / 1000.0);
+            std::thread::spawn(move || {
+                let got = lyrics::fetch(&api.http, id, &artist, &title, secs);
+                let _ = tx.send(Msg::Lyrics { id, got });
+                c.request_repaint();
+            });
+        }
+        // As ytm-rs: no box, the lyrics straight on the backdrop.
+        let note = |ui: &mut egui::Ui, msg: &str| {
+            ui.painter().text(list.center(), egui::Align2::CENTER_CENTER, msg, FontId::proportional(15.0), dim());
+        };
+        let set = match &self.lyrics {
+            Some((id, l)) if *id == t.id => l.clone(),
+            _ => {
+                note(ui, tl("歌詞を探しています…"));
+                return;
+            }
+        };
+        if set.is_empty() {
+            note(ui, tl("この曲の歌詞は見つかりませんでした"));
+            let r = Rect::from_center_size(list.center() + vec2(0.0, 40.0), vec2(150.0, 32.0));
+            if self.can_lyric(t) {
+                if ui.put(r, egui::Button::new(tl("歌詞を登録する")).corner_radius(16)).clicked() {
+                    self.open_lyr_edit(&ui.ctx().clone(), t, None);
+                }
+            } else if self.me.is_some() && ui.put(r.expand2(vec2(30.0, 0.0)), egui::Button::new(tl("歌詞の登録をお願いする")).corner_radius(16)).clicked() {
+                self.lyr_ask = Some((t.clone(), String::new(), String::new(), false));
+            }
+            return;
+        }
+        let pick = self.lyrics_pick.min(set.len() - 1);
+        let l = &set[pick];
+        let bar = Rect::from_min_max(pos2(list.left() + 14.0, list.bottom() - 42.0), pos2(list.right() - 14.0, list.bottom() - 8.0));
+        let body = Rect::from_min_max(pos2(list.left(), list.top() + 4.0), pos2(list.right(), bar.top() - 4.0));
+        if l.synced() {
+            self.karaoke(ui, body, l);
+        } else {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body.shrink2(vec2(24.0, 10.0))));
+            egui::ScrollArea::vertical().id_salt(("lyrics-plain", pick)).auto_shrink([false; 2]).show(&mut child, |ui| {
+                ui.add_space(10.0);
+                ui.label(RichText::new(&l.plain).font(bold(19.0)).color(text()).line_height(Some(30.0)));
+                let (at, clip) = (ui.cursor().min + vec2(0.0, 12.0), ui.clip_rect());
+                self.lyrics_credit(ui, at, l, clip);
+                ui.add_space(30.0);
+                ui.add_space(24.0);
+            });
+        }
+        if ui.rect_contains_pointer(list) {
+            self.lyrics_bar(ui, bar, &set, pick, t);
+        }
+    }
+
+    /// Timed lyrics, drawn by hand so they can glide and light word by word.
+    fn karaoke(&mut self, ui: &mut egui::Ui, body: Rect, l: &lyrics::Lyrics) {
+        // The space between the cover and the window's edge, the lyrics centred in it.
+        let body = if self.np_art.is_positive() && self.np_art.right() < body.left() {
+            Rect::from_min_max(pos2(self.np_art.right() + 24.0, body.top()), pos2(body.right() + 40.0, body.bottom()))
+        } else {
+            body
+        };
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(body);
+        let now = ctx.input(|i| i.time);
+        // As Better Lyrics: the clock a little ahead, more for word timing.
+        let lead = if l.word_synced { 0.15 } else { 0.115 };
+        let pos = self.song.as_ref().map_or(0.0, |s| s.position()) + self.lyrics_offset + lead;
+        let cur = lyrics::line_at(&l.lines, pos);
+        let wrap = body.width() * 0.86;
+        let size = (body.height() * 0.05).clamp(24.0, 46.0);
+        let gap = size * 0.85;
+        // Where each line sits, measured at its resting size.
+        let mut ys = Vec::with_capacity(l.lines.len());
+        let mut y = 0.0;
+        for line in &l.lines {
+            let h = if line.gap { size * 1.1 } else { p.layout(line.text.clone(), bold(size), Color32::WHITE, wrap).size().y };
+            ys.push((y, h));
+            y += h + gap;
+        }
+        let widest = l.lines.iter().filter(|l| !l.gap).map(|line| p.layout(line.text.clone(), bold(size), Color32::WHITE, wrap).size().x).fold(0.0f32, f32::max).max(size * 3.0);
+        let pad = ((body.width() - widest) / 2.0).max(8.0);
+        self.np_lyr_w = widest;
+        // Scrolling, as ytm-rs (Better Lyrics): 0.5 s ahead of the song, the view jumps to
+        // the new place and every line eases from where it was, those further from the sung
+        // line taking a little longer. A scroll of the listener's own holds for 25 s.
+        let anchor = body.height() * 0.37;
+        let ahead = lyrics::line_at(&l.lines, pos + 0.5);
+        let place = |k: Option<usize>| k.map_or(0.0, |i| ys[i].0 + ys[i].1 / 2.0 - anchor).max(-anchor + 20.0);
+        let target = place(ahead);
+        let resp = ui.interact(body, ui.scope_id().with("karaoke"), Sense::hover());
+        // A new window size moves every line: go straight to the new place, no glide.
+        if self.lyrics_size != body.size() {
+            self.lyrics_size = body.size();
+            self.lyrics_scroll = f32::NAN;
+        }
+        if self.lyrics_scroll.is_nan() {
+            self.lyrics_scroll = target;
+            self.lyrics_anims.clear();
+            self.lyrics_at = ahead;
+        }
+        // The lines on top take the hover, so ask where the pointer is instead.
+        let _ = resp;
+        if ui.rect_contains_pointer(body) {
+            let wheel = ctx.input(|i| i.smooth_scroll_delta.y);
+            if wheel != 0.0 {
+                ctx.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+                self.lyrics_scroll = (self.lyrics_scroll - wheel).clamp(-anchor, y.max(0.0));
+                self.lyrics_hold = now + 25.0;
+                self.lyrics_anims.clear();
+            }
+        }
+        let holding = now < self.lyrics_hold;
+        if !holding && (ahead != self.lyrics_at || (target - self.lyrics_scroll).abs() > 0.5) {
+            let delta = target - self.lyrics_scroll;
+            self.lyrics_anims.push((now, delta, ahead.unwrap_or(0)));
+            self.lyrics_scroll = target;
+            self.lyrics_at = ahead;
+        }
+        self.lyrics_anims.retain(|a| now - a.0 < 2.0);
+        let scroll = self.lyrics_scroll;
+        let top = body.top() + 10.0;
+        let mut seek = None;
+        for (i, line) in l.lines.iter().enumerate() {
+            let (ly, _) = ys[i];
+            let on = Some(i) == cur;
+            // Lines further from the one sung trail a touch, as in the extension.
+            let dist = cur.map_or(i + 1, |c| i.abs_diff(c));
+            let a = ctx.animate_bool_with_time(ui.scope_id().with(("ly-on", i)), on, 0.17);
+            let fs = size * (0.95 + 0.05 * a);
+            let mut dy = 0.0;
+            for &(start, delta, at) in &self.lyrics_anims {
+                let d = scroll_secs(i as isize - at as isize);
+                let t = ((now - start) / d).clamp(0.0, 1.0) as f32;
+                dy += delta * (1.0 - scroll_ease(t));
+            }
+            let screen_y = top + ly - scroll + dy;
+            if screen_y > body.bottom() + 40.0 || screen_y + 200.0 < body.top() {
+                continue;
+            }
+            // Fade by distance from the sung line, and toward the panel's edges.
+            let rest = match dist {
+                0 => 1.0,
+                1 => 1.0,
+                2 => 1.0,
+                _ => 1.0,
+            };
+            let mut alpha = egui::lerp(rest..=1.0, a);
+            let edge = ((screen_y - body.top()) / 50.0).min((body.bottom() - screen_y - 20.0) / 70.0).clamp(0.0, 1.0);
+            alpha *= edge.max(0.05);
+            if holding {
+                alpha = alpha.max(0.55 * edge);
+            }
+            let x = body.left() + pad;
+            if line.gap {
+                self.karaoke_gap(&p, pos2(x, screen_y), line, pos, on, alpha, now);
+                continue;
+            }
+            let base = text();
+            let dimc = |al: f32| base.gamma_multiply(al);
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = wrap;
+            let font = bold(fs);
+            let lit = text().gamma_multiply(alpha);
+            if on && l.word_synced && !line.words.is_empty() {
+                // Each word's letters light in turn as it's sung, with a soft edge.
+                let unsung = dimc(0.38 * alpha);
+                for w in &line.words {
+                    let n = w.text.chars().count().max(1) as f32;
+                    let span = (w.end - w.start).max(0.08);
+                    let f = (((pos - w.start) / span) as f32).clamp(0.0, 1.0);
+                    for (k, ch) in w.text.chars().enumerate() {
+                        let c = (f * (n + 1.5) - k as f32).clamp(0.0, 1.0);
+                        let col = lerp_col(unsung, lit, c);
+                        job.append(&ch.to_string(), 0.0, egui::TextFormat { font_id: font.clone(), color: col, ..Default::default() });
+                    }
+                }
+            } else {
+                let col = if on { lit } else { dimc(alpha * 0.4) };
+                job.append(&line.text, 0.0, egui::TextFormat { font_id: font.clone(), color: col, ..Default::default() });
+            }
+            let galley = p.layout_job(job);
+            let r = Rect::from_min_size(pos2(x - 10.0, screen_y - 6.0), vec2(wrap + 20.0, galley.size().y + 12.0));
+            let hit = ui.interact(r.intersect(body), ui.scope_id().with(("ly-line", i)), Sense::click());
+            if hit.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if hit.clicked() {
+                seek = Some(line.start);
+            }
+            if on {
+                // A soft glow under the sung line.
+                let glow = p.layout(line.text.clone(), font.clone(), Color32::from_white_alpha((14.0 * a * alpha) as u8), wrap);
+                for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (-1.5, 1.5), (1.5, -1.5)] {
+                    p.galley(pos2(x + dx, screen_y + dy), glow.clone(), Color32::WHITE);
+                }
+            }
+            p.galley(pos2(x, screen_y), galley, base);
+        }
+        if self.lyrics_size != Vec2::ZERO {
+            // Glides with the last line, not ahead of it.
+            let mut dy = 0.0;
+            for &(start, delta, at) in &self.lyrics_anims {
+                let d = scroll_secs(l.lines.len() as isize - at as isize);
+                let t = ((now - start) / d).clamp(0.0, 1.0) as f32;
+                dy += delta * (1.0 - scroll_ease(t));
+            }
+            self.lyrics_credit(ui, pos2(body.left() + pad, top + y - scroll + 10.0 + dy), l, body);
+        }
+        // Back to the line being sung, while the listener's scroll holds.
+        if holding {
+            let pill = Rect::from_center_size(pos2(body.center().x, body.bottom() - 22.0), vec2(150.0, 30.0));
+            let r = ui.interact(pill, ui.scope_id().with("ly-back"), Sense::click());
+            p.rect_filled(pill, 15, if r.hovered() { menu_fill() } else { lerp_col(menu_fill(), Color32::BLACK, 0.15) });
+            p.text(pill.center(), egui::Align2::CENTER_CENTER, tl("今の歌詞に戻る"), bold(12.5), text());
+            if r.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                self.lyrics_hold = 0.0;
+            }
+        }
+        if let (Some(at), Some(song)) = (seek, &self.song) {
+            song.seek((at - self.lyrics_offset).max(0.0));
+            self.lyrics_hold = 0.0;
+        }
+        ctx.request_repaint();
+    }
+
+    /// A pause in the singing: three dots that fill in turn and breathe.
+    fn karaoke_gap(&self, p: &egui::Painter, at: Pos2, line: &lyrics::Line, pos: f64, on: bool, alpha: f32, now: f64) {
+        let f = if on { ((pos - line.start) / (line.end - line.start).max(0.1)).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let breathe = if on { 1.0 + 0.12 * ((now * 3.0).sin() as f32) } else { 1.0 };
+        for k in 0..3 {
+            let c = (f * 3.0 - k as f32).clamp(0.0, 1.0);
+            let col = lerp_col(text().gamma_multiply(0.3 * alpha), text().gamma_multiply(alpha), c);
+            let d = 0.55 * text_size(p);
+            p.circle_filled(at + vec2(d * 0.6 + k as f32 * d * 1.7, d * 1.0), d * 0.5 * breathe, col);
+        }
+    }
+
+    /// Under the lyrics: which source (switchable), copy, the timing, and the credit.
+    fn lyrics_bar(&mut self, ui: &mut egui::Ui, bar: Rect, set: &[lyrics::Lyrics], pick: usize, t: &Track) {
+        let ctx = ui.ctx().clone();
+        let chip = |ui: &mut egui::Ui, x: f32, label: &str, on: bool, id: &str, tip: &str| -> (f32, egui::Response) {
+            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), if on { bg() } else { text() });
+            let r = Rect::from_min_size(pos2(x, bar.center().y - 13.0), vec2(g.size().x + 20.0, 26.0));
+            let resp = ui.interact(r, ui.scope_id().with(("ly-chip", id)), Sense::click());
+            let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
+            let fill = if on { text() } else if resp.hovered() { ink(40) } else { ink(22) };
+            ui.painter().rect_filled(r, 13, fill);
+            ui.painter().galley(pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, text());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            (r.right() + 6.0, resp)
+        };
+        // Right side: timing, copy.
+        let l = &set[pick];
+        let mut rx = bar.right();
+        let mut right = |ui: &mut egui::Ui, label: &str, id: &str, tip: &str| -> egui::Response {
+            let w = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), text()).size().x + 20.0;
+            rx -= w;
+            let (_, r) = chip(ui, rx, label, false, id, tip);
+            rx -= 6.0;
+            r
+        };
+        if self.can_lyric(t) && right(ui, tl("登録"), "publish", tl("この曲の歌詞を登録する")).clicked() {
+            self.open_lyr_edit(&ui.ctx().clone(), t, Some(l.plain.clone()));
+        }
+        if right(ui, tl("コピー"), "copy", tl("歌詞をコピー")).clicked() {
+            ctx.copy_text(l.copy_text());
+            self.toast = Some((tl("歌詞をコピーしました").into(), Instant::now()));
+        }
+        if l.synced() {
+            let mut changed = false;
+            if right(ui, "+", "sooner", tl("歌詞を早める")).clicked() {
+                self.lyrics_offset += 0.1;
+                changed = true;
+            }
+            if right(ui, &format!("{:+.1}s", self.lyrics_offset), "reset", tl("タイミング（クリックで元に戻す）")).clicked() {
+                self.lyrics_offset = 0.0;
+                changed = true;
+            }
+            if right(ui, "−", "later", tl("歌詞を遅らせる")).clicked() {
+                self.lyrics_offset -= 0.1;
+                changed = true;
+            }
+            if changed {
+                self.lyrics_offset = (self.lyrics_offset * 10.0).round() / 10.0;
+                self.save_prefs();
+            }
+        }
+        // Sources, to the left of the rest.
+        for (i, l) in set.iter().enumerate().rev() {
+            let kind = match l.kind() {
+                "word" => tl("単語"),
+                "line" => tl("行"),
+                _ => tl("テキスト"),
+            };
+            let tip = match l.source {
+                lyrics::Source::Original => tl("原曲の歌詞を曲の長さに合わせています"),
+                _ => "",
+            };
+            let label = format!("{} · {kind}", l.source.name());
+            let w = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(12.0), text()).size().x + 20.0;
+            rx -= w + 6.0;
+            let (_, r) = chip(ui, rx, &label, i == pick, &format!("src{i}"), tip);
+            if r.clicked() && i != pick {
+                self.lyrics_pick = i;
+                self.lyrics_scroll = f32::NAN;
+            }
+        }
+    }
+
+    /// The signed-in account uploaded it (lyrics can be added only to one's own songs).
+    fn is_mine(&self, t: &Track) -> bool {
+        self.me.as_ref().is_some_and(|m| m.id != 0 && m.id == t.uploader.id)
+    }
+
+    /// May add lyrics to it: one's own song, or any song for SoundPuff's admin.
+    fn can_lyric(&self, t: &Track) -> bool {
+        self.is_mine(t) || (self.me.is_some() && self.lyr_admin == Some(true))
+    }
+
+    /// Asks once per sign-in whether this account is the lyrics admin.
+    fn check_lyr_admin(&mut self, ctx: &egui::Context) {
+        if self.lyr_admin.is_some() || self.me.as_ref().is_none_or(|m| m.id == 0) {
+            if self.me.is_none() {
+                self.lyr_admin = None;
+            }
+            return;
+        }
+        self.lyr_admin = Some(false);
+        let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::LyrAdmin(api.puff_admin().unwrap_or(false)));
+            c.request_repaint();
+        });
+    }
+
+    /// The window for asking the admin to add a song's lyrics.
+    fn lyr_ask_window(&mut self, ctx: &egui::Context) {
+        let Some((t, mut body, mut note, sending)) = self.lyr_ask.take() else { return };
+        let mut open = true;
+        let mut send = false;
+        egui::Window::new(tl("歌詞の登録をお願いする"))
+            .id(egui::Id::new("lyr-ask"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([520.0, 460.0])
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.label(RichText::new(format!("{} — {}", t.artist, t.title)).strong().color(text()));
+                ui.label(RichText::new(tl("SoundPuffの管理者に届きます。確認して、代わりに歌詞を登録します（1日5件まで）")).small().color(dim()));
+                ui.add_space(8.0);
+                ui.label(tl("歌詞（分かれば貼ってください）"));
+                egui::ScrollArea::vertical().id_salt("lyr-ask-text").max_height((ui.available_height() - 110.0).max(100.0)).show(ui, |ui| {
+                    ui.add(egui::TextEdit::multiline(&mut body).desired_width(ui.available_width()).desired_rows(10));
+                });
+                ui.add_space(6.0);
+                ui.label(tl("ひとこと（任意）"));
+                ui.add(egui::TextEdit::singleline(&mut note).desired_width(ui.available_width()).char_limit(300));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if sending {
+                        ui.spinner();
+                        ui.label(tl("送信しています…"));
+                    } else if ui.add(egui::Button::new(RichText::new(tl("依頼を送る")).strong().color(Color32::WHITE)).fill(accent())).clicked() {
+                        send = true;
+                    }
+                });
+            });
+        if !open && !sending {
+            return;
+        }
+        let sending = sending || send;
+        if send {
+            let (api, tx, c, id, l, n) = (self.api.clone(), self.tx.clone(), ctx.clone(), t.id, body.clone(), note.clone());
+            std::thread::spawn(move || {
+                let err = api.request_lyrics(id, &l, &n).err().map(|e| e.to_string());
+                let _ = tx.send(Msg::LyrAsked { err });
+                c.request_repaint();
+            });
+        }
+        self.lyr_ask = Some((t, body, note, sending));
+    }
+
+    fn open_lyr_edit(&mut self, ctx: &egui::Context, t: &Track, text: Option<String>) {
+        if !self.can_lyric(t) {
+            return;
+        }
+        // The admin, for someone else's song: what the requester sent.
+        if !self.is_mine(t) && text.is_none() {
+            let (api, tx, c, id) = (self.api.clone(), self.tx.clone(), ctx.clone(), t.id);
+            std::thread::spawn(move || {
+                if let Ok(text) = api.requested_lyrics(id)
+                    && !text.trim().is_empty()
+                {
+                    let _ = tx.send(Msg::LyrRequested { id, text });
+                    c.request_repaint();
+                }
+            });
+        }
+        let (artist, track) = lyrics::query(&t.artist, &t.title);
+        let mut e = LyrEdit {
+            id: t.id,
+            track,
+            artist,
+            album: String::new(),
+            secs: t.duration_ms as f64 / 1000.0,
+            text: text.unwrap_or_default(),
+            times: Vec::new(),
+            sync: false,
+            confirm: false,
+            sending: false,
+            preview: None,
+            count: None,
+            dirty: false,
+            sel: None,
+            scroll: 0.0,
+            auto: None,
+            added: Default::default(),
+            drag: None,
+            saved: Instant::now(),
+            lrclib: false,
+        };
+        // Already on SoundPuff's site: its lines and times, to change just what's wrong.
+        if let Some((_, set)) = self.lyrics.as_ref().filter(|(id, _)| *id == t.id)
+            && let Some(raw) = set.iter().find(|l| l.source == lyrics::Source::Puff).and_then(|l| l.raw.clone())
+        {
+            let rows: Vec<(String, Option<f64>)> = raw
+                .lines()
+                .filter_map(|l| {
+                    let end = l.find(']')? + 1;
+                    let text = l[end..].trim();
+                    Some((if text.is_empty() { "♪".to_string() } else { text.to_string() }, parse_time(&l[..end])))
+                })
+                .collect();
+            if !rows.is_empty() {
+                e.text = rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join("
+");
+                e.times = rows.into_iter().map(|r| r.1).collect();
+            }
+        }
+        // A draft left unfinished wins over everything else.
+        if let Some(d) = lyr_drafts().get(t.id.to_string()) {
+            let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
+            (e.track, e.artist, e.album, e.text) = (s("track"), s("artist"), s("album"), s("text"));
+            e.times = d["times"].as_array().map(|a| a.iter().map(|v| v.as_f64()).collect()).unwrap_or_default();
+            self.toast = Some((tl("下書きから再開しました").into(), Instant::now()));
+        }
+        self.lyr_edit = Some(e);
+    }
+
+    /// Timing lines in the lyrics panel, rather than a window.
+    fn lyr_syncing(&self) -> bool {
+        self.lyr_edit.as_ref().is_some_and(|e| e.sync && !e.confirm && !e.sending)
+    }
+
+    fn lyr_playing(&self, id: u64) -> bool {
+        self.current.and_then(|i| self.queue.get(i)).is_some_and(|t| t.id == id)
+    }
+
+    /// Starts timing: 3, 2, 1 from where it left off (the top, the first time), then the song plays.
+    fn lyr_start(&mut self) {
+        let Some(e) = &mut self.lyr_edit else { return };
+        e.text = lyrics::clean(&e.text);
+        let n = e.lines().len();
+        e.times.resize(n, None);
+        e.sync = true;
+        e.preview = None;
+        e.dirty = true;
+        let from = e.times.iter().rev().find_map(|t| *t).map_or(0.0, |t| (t - 3.0).max(0.0));
+        e.count = Some((Instant::now(), from));
+        if let Some(s) = &self.song {
+            s.seek(from);
+        }
+        if !self.paused {
+            self.toggle_pause();
+        }
+        self.np_open = true;
+        self.np_side = true;
+        self.np_tab = NpTab::Lyrics;
+    }
+
+    /// The keys while timing: Space / Enter mark, ↑ undoes, ← / → 2 s, Esc pauses.
+    fn lyr_keys(&mut self, ctx: &egui::Context) {
+        if !self.lyr_syncing() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::B)) {
+            self.lyr_break();
+        }
+        let (mark, undo, back, on, esc) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if mark {
+            self.lyr_mark();
+        }
+        if undo {
+            self.lyr_undo();
+        }
+        if (back || on) && let Some(s) = &self.song {
+            s.seek((s.position() + if on { 2.0 } else { -2.0 }).max(0.0));
+        }
+        if esc {
+            self.toggle_pause();
+        }
+    }
+
+    /// Times every line from the song itself, in the background.
+    fn lyr_auto(&mut self, ctx: &egui::Context) {
+        let Some(e) = &mut self.lyr_edit else { return };
+        let Some(track) = self.queue.iter().find(|t| t.id == e.id).cloned() else { return };
+        let status = std::sync::Arc::new(std::sync::Mutex::new(tl("準備しています…").to_string()));
+        e.auto = Some(status.clone());
+        let lines = e.lines();
+        let (api, tx, c, id) = (self.api.clone(), self.tx.clone(), ctx.clone(), e.id);
+        std::thread::spawn(move || {
+            let say = |m: String| {
+                if let Ok(mut s) = status.lock() {
+                    *s = m;
+                }
+                c.request_repaint();
+            };
+            let got = align::run(&api, &track, &lines, &say).map_err(|e| e.to_string());
+            let _ = tx.send(Msg::LyrAuto { id, got });
+            c.request_repaint();
+        });
+    }
+
+    fn lyr_mark(&mut self) {
+        let playing = self.lyr_edit.as_ref().is_some_and(|e| self.lyr_playing(e.id));
+        let pos = self.song.as_ref().map_or(0.0, |s| s.position());
+        let Some(e) = &mut self.lyr_edit else { return };
+        if !playing || e.count.is_some() {
+            return;
+        }
+        if let Some(i) = e.times.iter().position(|t| t.is_none()) {
+            e.times[i] = Some(pos);
+            e.dirty = true;
+            e.scroll = 0.0;
+        }
+    }
+
+    /// B: the singing stops here, a break after the last line marked.
+    fn lyr_break(&mut self) {
+        let playing = self.lyr_edit.as_ref().is_some_and(|e| self.lyr_playing(e.id));
+        let pos = self.song.as_ref().map_or(0.0, |s| s.position());
+        let Some(e) = &mut self.lyr_edit else { return };
+        if !playing || e.count.is_some() {
+            return;
+        }
+        let next = e.times.iter().position(|t| t.is_none()).unwrap_or(e.times.len());
+        if next == 0 || e.lines().get(next - 1).is_some_and(|l| is_break(l)) {
+            return;
+        }
+        // A ♪ line waiting there already just gets marked.
+        if e.lines().get(next).is_some_and(|l| is_break(l)) {
+            e.times[next] = Some(pos);
+        } else {
+            let mut lines = e.lines();
+            lines.insert(next, "♪".into());
+            e.times.insert(next, Some(pos));
+            e.text = lines.join("\n");
+            e.added = e.added.iter().map(|&k| if k >= next { k + 1 } else { k }).collect();
+            e.added.insert(next);
+        }
+        e.dirty = true;
+        e.scroll = 0.0;
+    }
+
+    fn lyr_undo(&mut self) {
+        let Some(e) = &mut self.lyr_edit else { return };
+        let n = e.times.iter().position(|t| t.is_none()).unwrap_or(e.times.len());
+        if let Some(i) = n.checked_sub(1) {
+            let back = e.times[i].map(|t| (t - 3.0).max(0.0));
+            e.times[i] = None;
+            if e.added.remove(&i) {
+                let mut lines = e.lines();
+                lines.remove(i);
+                e.times.remove(i);
+                e.text = lines.join("\n");
+                e.added = e.added.iter().map(|&k| if k > i { k - 1 } else { k }).collect();
+            }
+            e.dirty = true;
+            e.scroll = 0.0;
+            if let (Some(t), Some(s)) = (back, &self.song) {
+                s.seek(t);
+            }
+        }
+    }
+
+    /// The text and the final check, in a window; the timing itself is in the lyrics panel.
+    fn lyrics_editor(&mut self, ctx: &egui::Context) {
+        self.lyr_keys(ctx);
+        let Some(mut e) = self.lyr_edit.take() else { return };
+        // The countdown ends: play.
+        if let Some((at, _)) = e.count
+            && at.elapsed().as_secs_f64() >= 3.0
+        {
+            e.count = None;
+            if self.paused {
+                self.toggle_pause();
+            }
+        }
+        if e.sync && !e.confirm && !e.sending {
+            // One time per line, even after the text was edited.
+            let n = e.lines().len();
+            if e.times.len() != n {
+                e.times.resize(n, None);
+            }
+            ctx.request_repaint();
+            self.lyr_save(&mut e);
+            self.lyr_edit = Some(e);
+            return;
+        }
+        let playing = self.lyr_playing(e.id);
+        let lines = e.lines();
+        // Already on SoundPuff's site: sending it empty takes it down.
+        let on_site = self.lyrics.as_ref().is_some_and(|(id, set)| *id == e.id && set.iter().any(|l| l.source == lyrics::Source::Puff));
+        let remove = lines.is_empty() && on_site;
+        let mut open = true;
+        let (mut send, mut start) = (false, false);
+        let mmss = |t: f64| format!("{}:{:02}", (t / 60.0) as u64, t as u64 % 60);
+        egui::Window::new(tl("歌詞を登録"))
+            .id(egui::Id::new("lyr-edit"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([560.0, 600.0])
+            .min_size([380.0, 360.0])
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                if e.sending {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(tl("歌詞を送信しています…"));
+                    });
+                    return;
+                }
+                if e.confirm && remove {
+                    ui.label(RichText::new(tl("歌詞が空なので、SoundPuffの歌詞サイトからこの曲の歌詞を削除します")).strong().color(text()));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(tl("削除する")).clicked() {
+                            e.lrclib = false;
+                            send = true;
+                        }
+                        if ui.button(tl("戻る")).clicked() {
+                            e.confirm = false;
+                        }
+                    });
+                    return;
+                }
+                if e.confirm {
+                    ui.label(RichText::new(tl("SoundPuffの歌詞サイトに載せます（あとから直せます）")).strong().color(text()));
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut e.lrclib, tl("LRCLIBにも登録する（他のアプリにも出ます。後から修正・削除はできません）"));
+                    ui.add_space(6.0);
+                    ui.label(format!("{} — {}  ({})", e.artist, e.track, mmss(e.secs)));
+                    ui.label(if e.lrc().is_some() { tl("タイミング付きで登録します") } else { tl("テキストだけで登録します") });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(tl("登録する")).clicked() {
+                            send = true;
+                        }
+                        if ui.button(tl("戻る")).clicked() {
+                            e.confirm = false;
+                        }
+                    });
+                    return;
+                }
+                let mut changed = false;
+                let w = ui.available_width();
+                egui::Grid::new("lyr-edit-fields").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (label, v, hint) in [
+                        (tl("曲名"), &mut e.track, ""),
+                        (tl("アーティスト"), &mut e.artist, ""),
+                        (tl("アルバム"), &mut e.album, tl("（なくても可）")),
+                    ] {
+                        ui.label(RichText::new(label).color(dim()));
+                        changed |= ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width((w - 110.0).max(160.0))).changed();
+                        ui.end_row();
+                    }
+                    ui.label(RichText::new(tl("長さ")).color(dim()));
+                    ui.label(mmss(e.secs));
+                    ui.end_row();
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tl("歌詞")).strong().color(text()));
+                    ui.label(RichText::new(format!("{} {}", lines.len(), tl("行"))).small().color(dim()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button(tl("整理")).on_hover_text(tl("[Chorus] などの見出しと空行を取り除きます")).clicked() {
+                            e.text = lyrics::clean(&e.text);
+                            changed = true;
+                        }
+                    });
+                });
+                ui.label(RichText::new(tl("1行ずつ貼り付け。休みは ♪ だけの行")).small().color(dim()));
+                ui.add_space(4.0);
+                // The buttons keep their place at the bottom; the text takes what's left.
+                let left = (ui.available_height() - 44.0).max(120.0);
+                egui::ScrollArea::vertical().id_salt("lyr-edit-text").max_height(left).auto_shrink([false, true]).show(ui, |ui| {
+                    let r = ui.add(
+                        egui::TextEdit::multiline(&mut e.text)
+                            .id(egui::Id::new("lyr-edit-box"))
+                            .lock_focus(true)
+                            .desired_width(ui.available_width())
+                            .desired_rows(12),
+                    );
+                    changed |= r.changed();
+                });
+                if changed {
+                    e.dirty = true;
+                }
+                ui.add_space(8.0);
+                let ok = !lines.is_empty() && !e.track.trim().is_empty() && !e.artist.trim().is_empty();
+                ui.horizontal(|ui| {
+                    if remove {
+                        if ui.button(tl("サイトから削除")).clicked() {
+                            e.confirm = true;
+                        }
+                    } else if ui.add_enabled(ok, egui::Button::new(tl("テキストだけで登録"))).clicked() {
+                        e.times.clear();
+                        e.confirm = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if e.times.iter().any(|t| t.is_some()) { tl("タイミング付けを再開") } else { tl("タイミングを付ける") };
+                        let b = ui.add_enabled(ok && playing, egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(accent()));
+                        let b = if playing { b } else { b.on_disabled_hover_text(tl("この曲を再生中のときだけ使えます")) };
+                        if b.clicked() {
+                            start = true;
+                        }
+                    });
+                });
+            });
+        if send {
+            e.sending = true;
+            let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
+            let (id, track, artist, album, secs) = (e.id, e.track.trim().to_string(), e.artist.trim().to_string(), e.album.trim().to_string(), e.secs);
+            let (plain, synced) = (e.plain(), e.lrc().unwrap_or_default());
+            let to_lrclib = e.lrclib;
+            std::thread::spawn(move || {
+                // Our site first (it can be changed later); LRCLIB too when chosen (it can't).
+                let mut err = api.post_lyrics(id, &plain, &synced).err().map(|e| e.to_string());
+                if err.is_none() && to_lrclib {
+                    err = lyrics::publish(&api.http, &track, &artist, &album, secs, &plain, &synced).err().map(|e| format!("LRCLIB: {e}"));
+                }
+                let _ = tx.send(Msg::LyricsSent { id, err });
+                c.request_repaint();
+            });
+        }
+        if !open {
+            e.saved = Instant::now() - std::time::Duration::from_secs(2);
+        } else if e.dirty {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1100));
+        }
+        self.lyr_save(&mut e);
+        if open || e.sending {
+            self.lyr_edit = Some(e);
+        }
+        if start {
+            self.lyr_start();
+        }
+    }
+
+    /// Keeps the work so far, so closing the app or the window loses nothing.
+    fn lyr_save(&self, e: &mut LyrEdit) {
+        if !e.dirty || e.saved.elapsed().as_secs_f32() < 1.0 {
+            return;
+        }
+        e.dirty = false;
+        e.saved = Instant::now();
+        let mut all = lyr_drafts();
+        all[e.id.to_string()] = serde_json::json!({
+            "track": e.track, "artist": e.artist, "album": e.album, "text": e.text, "times": e.times,
+        });
+        let _ = std::fs::write(lyr_drafts_path(), all.to_string());
+    }
+
+    /// Timing, in the lyrics panel: the line to mark next big in the middle, the marked ones
+    /// above lighting as the song reaches them, the rest below.
+    fn lyr_sync(&mut self, ui: &mut egui::Ui, list: Rect) {
+        let Some(e) = &self.lyr_edit else { return };
+        let ctx = ui.ctx().clone();
+        // A clicked button keeps focus and would take Space too (the number and time boxes may keep it).
+        let (num_id, time_id) = (egui::Id::new("lyr-num"), egui::Id::new("lyr-time"));
+        ctx.memory_mut(|m| {
+            if let Some(f) = m.focused()
+                && f != num_id
+                && f != time_id
+            {
+                m.surrender_focus(f);
+            }
+        });
+        let p = ui.painter().with_clip_rect(list);
+        let playing = self.lyr_playing(e.id);
+        let pos = if playing { self.song.as_ref().map_or(0.0, |s| s.position()) } else { 0.0 };
+        let lines = e.lines();
+        let times = e.times.clone();
+        let next = times.iter().position(|t| t.is_none()).unwrap_or(lines.len());
+        let done = e.lrc().is_some();
+        let count = e.count;
+        let secs = e.secs;
+        let mmss = |t: f64| format!("{}:{:02}", (t / 60.0) as u64, t as u64 % 60);
+
+        // Preview: the lyrics as they'll look, then back or on.
+        // Built from the lines as they are now, so it never shows an older version.
+        if let Some(l) = e.preview.as_ref().and(e.lrc()).and_then(|lrc| lyrics::preview(&lrc, "", e.secs)) {
+            let bar = Rect::from_min_max(pos2(list.left() + 14.0, list.bottom() - 46.0), pos2(list.right() - 14.0, list.bottom() - 8.0));
+            let body = Rect::from_min_max(pos2(list.left(), list.top() + 4.0), pos2(list.right(), bar.top() - 4.0));
+            self.karaoke(ui, body, &l);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if child.button(tl("登録へ進む")).clicked()
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.preview = None;
+                e.confirm = true;
+            }
+            if child.button(tl("タイミング付けに戻る")).clicked()
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.preview = None;
+            }
+            return;
+        }
+
+        // Head: progress and keys.
+        let x = list.left() + 28.0;
+        let head = format!("{}   {} / {}", tl("タイミング付け"), next.min(lines.len()), lines.len());
+        p.text(pos2(x, list.top() + 22.0), egui::Align2::LEFT_CENTER, head, bold(15.0), text());
+        p.text(pos2(list.right() - 28.0, list.top() + 22.0), egui::Align2::RIGHT_CENTER, format!("{} / {}", mmss(pos), mmss(secs)), FontId::proportional(14.0), dim());
+        let auto = self.lyr_edit.as_ref().and_then(|e| e.auto.as_ref().map(|a| a.lock().map(|s| s.clone()).unwrap_or_default()));
+        if let Some(msg) = &auto {
+            spinner_col(&p, pos2(x + 7.0, list.top() + 46.0), ui.input(|i| i.time) as f32, accent());
+            p.text(pos2(x + 22.0, list.top() + 46.0), egui::Align2::LEFT_CENTER, msg, FontId::proportional(12.5), accent());
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else {
+            p.text(pos2(x, list.top() + 46.0), egui::Align2::LEFT_CENTER, tl("Space / Enter 記録 · B 休み · ↑ 1行戻す · ← → 2秒 · Esc 一時停止"), FontId::proportional(12.5), faint());
+        }
+        if !playing {
+            p.text(pos2(x, list.top() + 68.0), egui::Align2::LEFT_CENTER, tl("この曲を再生中のときだけ使えます"), FontId::proportional(12.5), accent());
+        }
+
+        // The lines, gliding as the next one moves on.
+        // Narrow: the buttons take two rows.
+        let narrow = list.width() < 720.0;
+        let bar_h = if narrow { 88.0 } else { 50.0 };
+        let mid = (list.top() + 80.0 + list.bottom() - bar_h) / 2.0;
+        // The wheel looks around; marking a line follows the next one again.
+        let row = 48.0;
+        let sung = times.iter().take(next).rposition(|t| t.is_some_and(|t| t <= pos));
+        // All marked: the view follows the line being sung, for checking.
+        let all = next >= lines.len();
+        let focus = if all { sung.unwrap_or(0) } else { next };
+        if ui.rect_contains_pointer(list) {
+            let d = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+            if d != 0.0
+                && let Some(e) = &mut self.lyr_edit
+            {
+                // From the first line to the last, wherever the view is following.
+                let last = lines.len().saturating_sub(1) as f32;
+                e.scroll = (e.scroll - d / row).clamp(-(focus as f32), (last - focus as f32).max(0.0));
+            }
+        }
+        let off = self.lyr_edit.as_ref().map_or(0.0, |e| e.scroll);
+        let f = ctx.animate_value_with_time(egui::Id::new("lyr-sync-f"), focus as f32, 0.18) + off;
+        let area = Rect::from_min_max(pos2(list.left(), list.top() + 78.0), pos2(list.right(), list.bottom() - bar_h));
+        let p = ui.painter().with_clip_rect(area);
+        // Each line as tall as it wraps to, so long ones don't run into the next.
+        let style = |i: usize| {
+            if i == next {
+                (bold(26.0), accent())
+            } else if Some(i) == sung {
+                (bold(22.0), text())
+            } else if i < next {
+                (bold(20.0), dim())
+            } else {
+                (bold(20.0), faint())
+            }
+        };
+        let wrap = (area.width() - 150.0).max(80.0);
+        let shown = |l: &String| if is_break(l) { format!("♪  {}", tl("休み")) } else { l.clone() };
+        let gals: Vec<_> = lines.iter().enumerate().map(|(i, l)| p.layout(shown(l), style(i).0, Color32::WHITE, wrap)).collect();
+        let mut cy = Vec::with_capacity(gals.len() + 1);
+        let mut acc = 0.0;
+        for g in &gals {
+            cy.push(acc + g.size().y / 2.0);
+            acc += g.size().y + 22.0;
+        }
+        cy.push(acc + 12.0);
+        let fi = f.clamp(0.0, gals.len() as f32);
+        let k = (fi.floor() as usize).min(gals.len());
+        let anchor = cy[k] + (cy[(k + 1).min(gals.len())] - cy[k]) * (fi - k as f32);
+        // Held a moment, a line can be dragged to another place.
+        let ys: Vec<f32> = (0..gals.len()).map(|i| mid + cy[i] - anchor).collect();
+        let ptr = ui.input(|i| i.pointer.hover_pos());
+        let down = ui.input(|i| i.pointer.primary_down());
+        let drag = self.lyr_edit.as_ref().and_then(|e| e.drag).filter(|&d| d < gals.len());
+        let drop_at = drag.and(ptr).map(|pp| {
+            ys.iter().enumerate().min_by(|a, b| (a.1 - pp.y).abs().total_cmp(&(b.1 - pp.y).abs())).map_or(0, |(j, _)| j)
+        });
+        let mut dragged = None;
+        for (i, g) in gals.into_iter().enumerate() {
+            let y = ys[i];
+            let hh = g.size().y / 2.0 + 11.0;
+            if y + hh < area.top() || y - hh > area.bottom() {
+                continue;
+            }
+            let fade = (1.0 - ((y - mid).abs() / (area.height() / 2.0)).powi(2)).clamp(0.0, 1.0);
+            let col = style(i).1.gamma_multiply(0.25 + 0.75 * fade);
+            let gy = y - g.size().y / 2.0;
+            let sel = self.lyr_edit.as_ref().and_then(|e| e.sel).filter(|&s| s < next);
+            // The line being sung gets the same frame as a selected one, without a click.
+            let framed = Some(i) == sel || (Some(i) == sung && playing);
+            if i == next || framed {
+                let r = Rect::from_min_size(pos2(x + 84.0, gy), g.size()).expand2(vec2(14.0, 7.0));
+                p.rect_filled(r, 12, ink(18));
+                if framed {
+                    p.rect_stroke(r, 12, egui::Stroke::new(1.5, accent()), egui::StrokeKind::Outside);
+                }
+            }
+            {
+                let row_r = Rect::from_min_max(pos2(x + 80.0, y - hh), pos2(area.right(), y + hh));
+                let tip = if i < next { tl("クリックで選択、長押しでドラッグして移動") } else { tl("長押しでドラッグして移動") };
+                let resp = ui.interact(row_r.intersect(area), ui.scope_id().with(("lyr-row", i)), Sense::click_and_drag()).on_hover_text(tip);
+                if resp.hovered() {
+                    ctx.set_cursor_icon(if drag.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::PointingHand });
+                }
+                if resp.is_pointer_button_down_on() && drag.is_none() {
+                    let held = ui.input(|inp| inp.pointer.press_start_time().map_or(0.0, |t| inp.time - t));
+                    ctx.request_repaint();
+                    if held > 0.35
+                        && let Some(e) = &mut self.lyr_edit
+                    {
+                        e.drag = Some(i);
+                    }
+                }
+                if resp.clicked()
+                    && drag.is_none()
+                    && i < next
+                    && let Some(e) = &mut self.lyr_edit
+                {
+                    e.sel = if e.sel == Some(i) { None } else { Some(i) };
+                }
+            }
+            if Some(i) == drag {
+                dragged = Some((g, gy - y));
+                continue;
+            }
+            p.galley(pos2(x + 84.0, gy), g, col);
+            if let Some(t) = times.get(i).copied().flatten() {
+                let tr = Rect::from_center_size(pos2(x + 36.0, gy + 13.0), vec2(76.0, 22.0));
+                let resp = ui.interact(tr.intersect(area), ui.scope_id().with(("lyr-t", i)), Sense::click()).on_hover_text(tl("ここから再生"));
+                p.text(tr.center(), egui::Align2::CENTER_CENTER, lyrics::stamp(t), FontId::monospace(12.0), if resp.hovered() { text() } else { faint() });
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked()
+                    && let Some(s) = &self.song
+                {
+                    s.seek((t - 2.0).max(0.0));
+                }
+            }
+        }
+
+        // The line being dragged, under the pointer, and where it would land.
+        if let (Some(d), Some(j)) = (drag, drop_at) {
+            ctx.request_repaint();
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            if j != d {
+                let ly = if j < d { ys[j] - 24.0 } else { ys[j] + 24.0 };
+                p.line_segment([pos2(x + 74.0, ly), pos2(area.right() - 30.0, ly)], egui::Stroke::new(2.0, accent()));
+            }
+            if let (Some((g, _)), Some(pp)) = (dragged, ptr) {
+                let gy = pp.y - g.size().y / 2.0;
+                let r = Rect::from_min_size(pos2(x + 84.0, gy), g.size()).expand2(vec2(14.0, 7.0));
+                p.rect_filled(r, 12, ink(40));
+                p.rect_stroke(r, 12, egui::Stroke::new(1.5, accent()), egui::StrokeKind::Outside);
+                p.galley(pos2(x + 84.0, gy), g, text());
+            }
+            if !down
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.drag = None;
+                if j != d {
+                    e.move_line(d, j);
+                }
+            }
+        } else if drag.is_some()
+            && !down
+            && let Some(e) = &mut self.lyr_edit
+        {
+            e.drag = None;
+        }
+
+        // 3, 2, 1.
+        if let Some((at, _)) = count {
+            let left = 3.0 - at.elapsed().as_secs_f32();
+            let n = left.ceil().max(1.0);
+            let a = (left - left.floor()).clamp(0.0, 1.0);
+            ui.painter().rect_filled(area, 0, Color32::from_black_alpha(140));
+            ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, format!("{n}"), bold(64.0 + 30.0 * a), text().gamma_multiply(0.4 + 0.6 * a));
+        }
+
+        // Buttons.
+        let bar = Rect::from_min_max(pos2(list.left() + 14.0, list.bottom() - 44.0), pos2(list.right() - 14.0, list.bottom() - 8.0));
+        let top_row = if narrow { bar.translate(vec2(0.0, -38.0)) } else { bar };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let last = next.checked_sub(1);
+        if child.add_enabled(last.is_some(), egui::Button::new(tl("1行戻す"))).clicked() {
+            self.lyr_undo();
+        }
+        if child.add_enabled(last.is_some(), egui::Button::new(tl("休み（B）"))).on_hover_text(tl("歌が止まった瞬間に押すと、直前の行の後ろに休みを入れます")).clicked() {
+            self.lyr_break();
+        }
+        let target = self.lyr_edit.as_ref().and_then(|e| e.sel).filter(|&s| s < next).or(if all { sung } else { None }).or(last);
+        if let Some(i) = target
+            && let Some(t) = times[i]
+        {
+            let mut nudge = 0.0;
+            let mut set: Option<f64> = None;
+            // Typing pins the line, so the song moving on doesn't change which one it is.
+            if ctx.memory(|m| m.has_focus(num_id) || m.has_focus(time_id))
+                && let Some(e) = &mut self.lyr_edit
+                && e.sel.is_none()
+            {
+                e.sel = Some(i);
+            }
+            // The line's number and time, both typed over: a number picks another line, a time
+            // (1:23.45, [01:23.45] or 83.45) moves this one.
+            let boxed = |ui: &mut egui::Ui, id: egui::Id, now: String, w: f32, tip: &str| -> Option<String> {
+                let mut buf = ui.ctx().data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+                if !ui.ctx().memory(|m| m.has_focus(id)) {
+                    buf = now;
+                }
+                let r = ui.add(egui::TextEdit::singleline(&mut buf).id(id).desired_width(w).font(egui::TextStyle::Monospace)).on_hover_text(tip);
+                let done = r.lost_focus();
+                ui.ctx().data_mut(|d| d.insert_temp(id, buf.clone()));
+                done.then_some(buf)
+            };
+            if let Some(n) = boxed(&mut child, num_id, (i + 1).to_string(), 34.0, tl("行の番号（書き換えると別の行を選びます）"))
+                && let Ok(n) = n.trim().parse::<usize>()
+                && (1..=next).contains(&n)
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.sel = Some(n - 1);
+            }
+            if let Some(v) = boxed(&mut child, time_id, lyrics::stamp(t), 78.0, tl("時刻（書き換えて Enter）")) {
+                set = parse_time(&v);
+            }
+            // Pressed once, or held: repeats after a moment.
+            let hold = |ui: &mut egui::Ui, label: &str, tip: &str| -> bool {
+                let r = ui.small_button(label).on_hover_text(tip);
+                let (id, now) = (r.id.with("hold"), ui.input(|i| i.time));
+                if r.is_pointer_button_down_on() {
+                    ui.ctx().request_repaint();
+                    match ui.ctx().data_mut(|d| d.get_temp::<(f64, f64)>(id)) {
+                        None => {
+                            ui.ctx().data_mut(|d| d.insert_temp(id, (now, now)));
+                            true
+                        }
+                        Some((start, last)) if now - start > 0.4 && now - last > 0.07 => {
+                            ui.ctx().data_mut(|d| d.insert_temp(id, (start, now)));
+                            true
+                        }
+                        _ => false,
+                    }
+                } else {
+                    ui.ctx().data_mut(|d| d.remove::<(f64, f64)>(id));
+                    false
+                }
+            };
+            if hold(&mut child, "−0.1", tl("選んだ行を0.1秒早く（長押しで連続）")) {
+                nudge = -0.1;
+            }
+            if hold(&mut child, "+0.1", tl("選んだ行を0.1秒遅く（長押しで連続）")) {
+                nudge = 0.1;
+            }
+            if nudge != 0.0 {
+                set = Some(t + nudge);
+            }
+            if let Some(v) = set
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.times[i] = Some((v * 100.0).round() / 100.0).map(|v| v.max(0.0));
+                e.dirty = true;
+            }
+        }
+        if child.button(tl("最初から")).clicked()
+            && let Some(e) = &mut self.lyr_edit
+        {
+            e.times.iter_mut().for_each(|t| *t = None);
+            self.lyr_start();
+        }
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(top_row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        right.scope(|ui| {
+            let why = format!("{} {} {}", tl("まだ時刻のない行があります:"), lines.len() - times.iter().filter(|t| t.is_some()).count(), tl("行"));
+            if ui.add_enabled(done, egui::Button::new(tl("登録へ進む"))).on_disabled_hover_text(&why).clicked()
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.confirm = true;
+            }
+            if ui.add_enabled(done, egui::Button::new(tl("プレビュー"))).on_disabled_hover_text(&why).clicked()
+                && let Some(e) = &mut self.lyr_edit
+            {
+                let lrc = e.lrc().unwrap_or_default();
+                e.preview = lyrics::preview(&lrc, "", e.secs);
+                self.lyrics_scroll = f32::NAN;
+                self.lyrics_hold = 0.0;
+                self.lyrics_anims.clear();
+            }
+            if ui.button(tl("歌詞を編集")).clicked()
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.sync = false;
+                e.count = None;
+            }
+            let b = ui.add_enabled(auto.is_none(), egui::Button::new(tl("自動で割り当て（試験的）"))).on_hover_text(tl("曲を聞き取って全部の行に時刻を入れます。初回は約500MBをダウンロードします"));
+            if b.clicked() {
+                self.lyr_auto(&ctx);
+            }
+        });
+    }
+
+    /// Where the lyrics come from, linked: under the last line, as ytm-rs.
+    fn lyrics_credit(&self, ui: &mut egui::Ui, at: Pos2, l: &lyrics::Lyrics, clip: Rect) {
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(clip);
+        let (credit, url) = match (&l.source, &l.credit) {
+            (lyrics::Source::Unison, Some((who, page))) if !who.is_empty() => (tlf(tl("歌詞: Unison · 提供 {}"), &[who]), page.clone()),
+            (lyrics::Source::Unison, _) => (tl("歌詞: Unison").to_string(), "https://unison.betterlyrics.org".to_string()),
+            (lyrics::Source::Puff, Some((who, page))) if who == "proxy" => (tl("歌詞: SoundPuff Lyrics（管理者が代行登録）").to_string(), page.clone()),
+            (lyrics::Source::Puff, Some((_, page))) => (tl("歌詞: アップロードした本人（SoundPuff Lyrics）").to_string(), page.clone()),
+            _ => (tl("歌詞: LRCLIB（lrclib.net）").to_string(), "https://lrclib.net".to_string()),
+        };
+        let g = p.layout_no_wrap(credit, FontId::proportional(13.0), faint());
+        let cr = Rect::from_min_size(at, g.size());
+        let resp = ui.interact(cr.intersect(clip), ui.scope_id().with("ly-credit"), Sense::click());
+        p.galley(at, g, if resp.hovered() { dim() } else { faint() });
+        if resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            browse(url);
+        }
+    }
+
     fn np_about(&mut self, ui: &mut egui::Ui, list: Rect, t: &Track) {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
         egui::ScrollArea::vertical().id_salt("about").auto_shrink([false; 2]).show(&mut child, |ui| {
@@ -5655,7 +7235,11 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         }
 
         // Transport: shuffle, previous, play, next, repeat.
-        let cx = rect.center().x;
+        // Narrow: the time hides and the controls make room for the right-hand buttons.
+        let narrow = rect.width() < 1200.0;
+        // The volume bar shortens too; the controls sit between the title and it.
+        let (vol_x, vol_w) = if narrow { (rect.right() - 330.0, 60.0) } else { (rect.right() - 360.0, 92.0) };
+        let cx = if narrow { rect.center().x.min(vol_x - 150.0).max(rect.left() + 480.0) } else { rect.center().x };
         let btn = |ui: &mut egui::Ui, c: Pos2, r: f32, id: &str| ui.interact(Rect::from_center_size(c, Vec2::splat(r * 2.0)), ui.scope_id().with(id), Sense::click());
         let shuf = btn(ui, pos2(cx - 100.0, cy), 15.0, "shuffle");
         let prev = btn(ui, pos2(cx - 50.0, cy), 16.0, "prev");
@@ -5697,55 +7281,94 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             self.toggle_pause();
         }
 
-        // Right: time, volume, queue, Now playing.
+        // Right, as ytm-rs: time, volume, then lyrics, queue, mini player and Now playing as
+        // plain icons, a dot under those that are on.
+        let dot = |c: Pos2| p.circle_filled(pos2(c.x, cy + 17.0), 2.0, accent());
+        let icon_col = |r: &egui::Response| if r.hovered() { text() } else { lerp_col(text(), dim(), 0.35) };
         let chev_c = pos2(rect.right() - 30.0, cy);
         let chev = btn(ui, chev_c, 15.0, "chev");
         if track.is_some() {
-            chevron(&p, chev_c, vec2(0.0, if self.np_open { 1.0 } else { -1.0 }), 5.5, hov(&chev));
+            icons::paint(&p, if self.np_open { icons::DOWN } else { icons::UP }, chev_c, 20.0, icon_col(&chev));
+            if self.np_open {
+                dot(chev_c);
+            }
             if chev.clicked() {
                 self.np_open = !self.np_open;
             }
         }
-        let q_c = pos2(rect.right() - 66.0, cy);
+        let mini_c = pos2(rect.right() - 70.0, cy);
+        let mb = btn(ui, mini_c, 15.0, "mini-btn");
+        mini_icon(&p, mini_c, icon_col(&mb));
+        if mb.on_hover_text(tl("ミニプレイヤー")).clicked() {
+            self.set_mini(&ctx, true);
+        }
+        let q_c = pos2(rect.right() - 110.0, cy);
         let q = btn(ui, q_c, 15.0, "queue-btn");
-        icon_queue(&p, q_c, if (self.view == View::Queue && !self.np_open) || (self.np_open && self.np_side) { accent() } else { hov(&q) });
-        if q.clicked() {
+        let q_on = (self.view == View::Queue && !self.np_open) || (self.np_open && self.np_side && self.np_tab == NpTab::Next);
+        icon_queue(&p, q_c, if q_on { text() } else { icon_col(&q) });
+        if q_on {
+            dot(q_c);
+        }
+        if q.on_hover_text(tl("次に再生")).clicked() {
             if self.np_open {
-                self.np_side = !self.np_side;
+                if self.np_side && self.np_tab == NpTab::Next {
+                    self.np_side = false;
+                } else {
+                    self.np_side = true;
+                    self.np_tab = NpTab::Next;
+                }
             } else {
                 self.view = View::Queue;
             }
         }
-        let mini_c = pos2(rect.right() - 102.0, cy);
-        let mb = btn(ui, mini_c, 15.0, "mini-btn");
-        mini_icon(&p, mini_c, hov(&mb));
-        if mb.on_hover_text(tl("ミニプレイヤー")).clicked() {
-            self.set_mini(&ctx, true);
+        let ly_c = pos2(rect.right() - 150.0, cy);
+        let ly = btn(ui, ly_c, 15.0, "lyrics-btn");
+        let ly_on = self.np_open && self.np_side && self.np_tab == NpTab::Lyrics;
+        mic_icon(&p, ly_c, if ly_on { text() } else { icon_col(&ly) });
+        if ly_on {
+            dot(ly_c);
         }
-        let vol = Rect::from_min_size(pos2(rect.right() - 222.0, cy - 2.0), vec2(90.0, 4.0));
-        let vr = ui.interact(vol.expand2(vec2(4.0, 10.0)), ui.scope_id().with("vol"), Sense::click_and_drag());
-        if let Some(m) = vr.interact_pointer_pos().filter(|_| vr.dragged() || vr.clicked()) {
-            self.volume = ((m.x - vol.left()) / vol.width()).clamp(0.0, 1.0) as f64;
-            if let Some(pl) = &self.player {
-                pl.set_volume(self.volume);
+        if track.is_some() && ly.on_hover_text(tl("歌詞")).clicked() {
+            if ly_on {
+                self.np_side = false;
+            } else {
+                self.np_open = true;
+                self.np_side = true;
+                self.np_tab = NpTab::Lyrics;
             }
         }
-        p.rect_filled(vol, 2, ink(40));
-        p.rect_filled(Rect::from_min_size(vol.min, vec2(vol.width() * self.volume as f32, 4.0)), 2, text());
-        if vr.hovered() || vr.dragged() {
-            p.circle_filled(pos2(vol.left() + vol.width() * self.volume as f32, vol.center().y), 6.0, Color32::WHITE);
+        // Spatial sound: a "3D" mark, with a dot when on.
+        // Play on: the output device.
+        let out_c = pos2(rect.right() - 190.0, cy);
+        let ob = btn(ui, out_c, 15.0, "output-btn");
+        output_icon(&p, out_c, if self.out_menu.is_some() { text() } else { icon_col(&ob) });
+        if self.out_dev.is_some() {
+            dot(out_c);
         }
-        speaker_icon(&p, pos2(vol.left() - 20.0, vol.center().y), dim());
-        // Spatial sound: a "3D" pill, orange when on.
-        let sp_c = pos2(vol.left() - 52.0, cy);
-        let sp = ui.interact(Rect::from_center_size(sp_c, vec2(34.0, 24.0)), ui.scope_id().with("spatial"), Sense::click());
-        let sp_col = if self.spatial { accent() } else if sp.hovered() { text() } else { dim() };
-        if sp.hovered() {
-            p.rect_filled(Rect::from_center_size(sp_c, vec2(34.0, 24.0)), CornerRadius::same(12), ink(16));
-            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        if ob.on_hover_text(tl("再生先")).clicked() {
+            self.out_menu = if self.out_menu.is_some() { None } else { Some(player::output_devices()) };
         }
-        p.rect_stroke(Rect::from_center_size(sp_c, vec2(26.0, 16.0)), CornerRadius::same(4), Stroke::new(1.3, sp_col), egui::StrokeKind::Inside);
+        if self.out_menu.is_some() {
+            self.output_menu(&ctx, out_c);
+        }
+        self.check_lyr_admin(&ctx);
+        if std::mem::take(&mut self.likes_reshuffle) && self.likes_q {
+            self.shuffle_likes(&ctx, false);
+        }
+        // A shuffled Likes queue: the next liked songs before it runs out.
+        if self.likes_q && !self.pending.is_empty() && self.current.is_some_and(|i| i + 10 >= self.queue.len()) {
+            self.load_pending(&ctx, false);
+        }
+        self.lyrics_editor(&ctx);
+        self.lyr_ask_window(&ctx);
+        let sp_c = pos2(rect.right() - 230.0, cy);
+        let sp = btn(ui, sp_c, 15.0, "spatial");
+        let sp_col = if self.spatial { text() } else { icon_col(&sp) };
+        p.rect_stroke(Rect::from_center_size(sp_c, vec2(24.0, 16.0)), CornerRadius::same(4), Stroke::new(1.4, sp_col), egui::StrokeKind::Inside);
         p.text(sp_c, egui::Align2::CENTER_CENTER, "3D", bold(9.5), sp_col);
+        if self.spatial {
+            dot(sp_c);
+        }
         let sp = sp.on_hover_text(if self.spatial { tl("立体音響：オン（ヘッドホン向け）") } else { tl("立体音響：オフ") });
         if sp.clicked() {
             self.spatial = !self.spatial;
@@ -5755,8 +7378,24 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             let _ = std::fs::write(spatial_path(), if self.spatial { "on" } else { "off" });
             self.toast = Some((if self.spatial { tl("立体音響をオンにしました（ヘッドホンがおすすめです）") } else { tl("立体音響をオフにしました") }.into(), Instant::now()));
         }
-        if total > 0.0 {
-            emoji::text(&p, pos2(vol.left() - 76.0, cy), egui::Align2::RIGHT_CENTER, format!("{} / {}", fmt_time(shown), fmt_time(total)), FontId::proportional(12.5), dim());
+        // Volume: a white bar with its knob always shown.
+        let vol = Rect::from_min_size(pos2(vol_x, cy - 2.0), vec2(vol_w, 4.0));
+        let vr = ui.interact(vol.expand2(vec2(6.0, 10.0)), ui.scope_id().with("vol"), Sense::click_and_drag());
+        if let Some(m) = vr.interact_pointer_pos().filter(|_| vr.dragged() || vr.clicked()) {
+            self.volume = ((m.x - vol.left()) / vol.width()).clamp(0.0, 1.0) as f64;
+            if let Some(pl) = &self.player {
+                pl.set_volume(self.volume);
+            }
+        }
+        if vr.hovered() || vr.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        p.rect_filled(vol, 2, ink(45));
+        p.rect_filled(Rect::from_min_size(vol.min, vec2(vol.width() * self.volume as f32, 4.0)), 2, text());
+        p.circle_filled(pos2(vol.left() + vol.width() * self.volume as f32, vol.center().y), if vr.hovered() || vr.dragged() { 6.0 } else { 4.5 }, Color32::WHITE);
+        speaker_icon(&p, pos2(vol.left() - 20.0, vol.center().y), lerp_col(text(), dim(), 0.35));
+        if total > 0.0 && !narrow {
+            emoji::text(&p, pos2(vol.left() - 36.0, cy), egui::Align2::RIGHT_CENTER, format!("{} / {}", fmt_time(shown), fmt_time(total)), FontId::proportional(12.5), dim());
         }
 
         if self.song.is_some() && !self.paused {
@@ -5791,6 +7430,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
 
     fn toggle_shuffle(&mut self) {
         self.shuffle = !self.shuffle;
+        if self.shuffle && self.likes_q {
+            self.likes_reshuffle = true;
+        }
         if self.shuffle {
             if let Some(i) = self.current {
                 let mut rest = self.queue.split_off((i + 1).min(self.queue.len()));
@@ -5947,11 +7589,11 @@ impl eframe::App for App {
         resync_client_size(self.hwnd, &ctx);
         self.apply_appearance(&ctx);
         self.screenshot(&ctx);
-        if ctx.input(|i| i.key_pressed(egui::Key::Space)) && !ctx.egui_wants_keyboard_input() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Space)) && !ctx.egui_wants_keyboard_input() && !self.lyr_syncing() {
             self.toggle_pause();
         }
         // ← / →: 5 s back or on (held, they repeat), not while typing or with modifiers.
-        if !ctx.egui_wants_keyboard_input() {
+        if !ctx.egui_wants_keyboard_input() && !self.lyr_syncing() {
             let step: f64 = ctx.input(|i| {
                 i.events
                     .iter()
@@ -5999,7 +7641,7 @@ impl eframe::App for App {
             }
         }
         // Esc leaves full screen first, then now playing.
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !self.np_menu {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !self.np_menu && !self.lyr_syncing() {
             if self.fullscreen {
                 self.set_fullscreen(&ctx, false);
             } else {
@@ -6042,6 +7684,11 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.add_space(PAD);
                     ui.label(RichText::new(e).color(Color32::from_rgb(255, 120, 100)));
+                    if let Some(l) = &self.drm_link
+                        && ui.small_button(tl("ブラウザで開く")).clicked()
+                    {
+                        browse(l);
+                    }
                 });
             }
             match self.view {
@@ -6420,11 +8067,19 @@ fn pill_button(ui: &mut egui::Ui, text: &str, primary: bool) -> egui::Response {
     resp
 }
 
+/// A speaker beside a screen: where the sound plays ("再生先").
+fn output_icon(p: &egui::Painter, c: Pos2, col: Color32) {
+    crate::icons::paint(p, crate::icons::OUTPUT, c, 19.0, col);
+}
+
+/// A microphone, for lyrics.
+fn mic_icon(p: &egui::Painter, c: Pos2, col: Color32) {
+    crate::icons::paint(p, crate::icons::LYRICS, c, 19.0, col);
+}
+
 /// A small window over a big one: the mini player's button.
 fn mini_icon(p: &egui::Painter, c: Pos2, col: Color32) {
-    let st = Stroke::new(1.4, col);
-    p.rect_stroke(Rect::from_center_size(c, vec2(16.0, 12.0)), 2.0, st, egui::StrokeKind::Middle);
-    p.rect_filled(Rect::from_min_size(c + vec2(0.5, 0.5), vec2(6.0, 4.5)), 1, col);
+    crate::icons::paint(p, crate::icons::MINI, c, 19.0, col);
 }
 
 /// A pin, for "keep on top".
@@ -6459,10 +8114,7 @@ fn icon_search(p: &egui::Painter, c: Pos2, col: Color32) {
 }
 
 fn icon_queue(p: &egui::Painter, c: Pos2, col: Color32) {
-    for (k, w) in [(-5.0, 14.0), (0.0, 14.0), (5.0, 8.0)] {
-        p.line_segment([c + vec2(-7.0, k), c + vec2(-7.0 + w, k)], Stroke::new(1.6, col));
-    }
-    p.add(egui::Shape::convex_polygon(vec![c + vec2(3.0, 2.5), c + vec2(8.0, 5.0), c + vec2(3.0, 7.5)], col, Stroke::NONE));
+    crate::icons::paint(p, crate::icons::QUEUE, c, 19.0, col);
 }
 
 /// The site's row titles, in Japanese.
@@ -6740,23 +8392,11 @@ fn icon_person(p: &egui::Painter, c: Pos2, col: Color32) {
 }
 
 fn icon_shuffle(p: &egui::Painter, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.6, col);
-    p.line(vec![c + vec2(-8.0, -5.0), c + vec2(-3.0, -5.0), c + vec2(3.0, 5.0), c + vec2(7.0, 5.0)], s);
-    p.line(vec![c + vec2(-8.0, 5.0), c + vec2(-3.0, 5.0), c + vec2(3.0, -5.0), c + vec2(7.0, -5.0)], s);
-    for y in [-5.0, 5.0] {
-        p.line(vec![c + vec2(4.5, y - 2.5), c + vec2(7.5, y), c + vec2(4.5, y + 2.5)], s);
-    }
+    crate::icons::paint(p, crate::icons::SHUFFLE, c, 19.0, col);
 }
 
 fn icon_repeat(p: &egui::Painter, c: Pos2, col: Color32, one: bool) {
-    let s = Stroke::new(1.6, col);
-    p.line(vec![c + vec2(-6.0, 3.0), c + vec2(-8.0, 3.0), c + vec2(-8.0, -5.0), c + vec2(6.0, -5.0)], s);
-    p.line(vec![c + vec2(6.0, -3.0), c + vec2(8.0, -3.0), c + vec2(8.0, 5.0), c + vec2(-6.0, 5.0)], s);
-    p.line(vec![c + vec2(3.5, -7.5), c + vec2(6.5, -5.0), c + vec2(3.5, -2.5)], s);
-    p.line(vec![c + vec2(-3.5, 2.5), c + vec2(-6.5, 5.0), c + vec2(-3.5, 7.5)], s);
-    if one {
-        emoji::text(&p, c, egui::Align2::CENTER_CENTER, "1", bold(8.5), col);
-    }
+    crate::icons::paint(p, if one { crate::icons::REPEAT_ONE } else { crate::icons::REPEAT }, c, 19.0, col);
 }
 
 fn spinner(p: &egui::Painter, c: Pos2, t: f32) {
@@ -6839,13 +8479,7 @@ fn skip_icon(p: &egui::Painter, c: Pos2, forward: bool, col: Color32) {
 }
 
 fn speaker_icon(p: &egui::Painter, c: Pos2, col: Color32) {
-    let c = c + vec2(-1.5, 0.0);
-    p.rect_filled(Rect::from_center_size(c + vec2(-4.0, 0.0), vec2(4.0, 6.0)), 0, col);
-    p.add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -3.0), c + vec2(3.0, -7.0), c + vec2(3.0, 7.0), c + vec2(-3.0, 3.0)], col, Stroke::NONE));
-    p.add(egui::Shape::Path(egui::epaint::PathShape::line(
-        (0..9).map(|k| { let a = -0.8 + k as f32 * 0.2; c + vec2(5.0 + 4.0 * a.cos(), 5.0 * a.sin()) }).collect(),
-        Stroke::new(1.5, col),
-    )));
+    crate::icons::paint(p, crate::icons::VOLUME, c, 19.0, col);
 }
 
 fn eq_bars(p: &egui::Painter, r: Rect, t: f64, moving: bool) {
@@ -7041,9 +8675,45 @@ pub fn cache_root() -> std::path::PathBuf {
     data_base().join("soundcloud-rs")
 }
 
+/// Where a running SoundPuff listens for soundpuff:// links handed over by a second start.
+const LINK_PORT: u16 = 47391;
+
+/// The SoundCloud page in a soundpuff://open?url=… link.
+fn deep_link(arg: &str) -> Option<String> {
+    let u = reqwest::Url::parse(arg).ok().filter(|u| u.scheme() == "soundpuff")?;
+    u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned())
+}
+
+/// Makes soundpuff:// links open this app (for the current user only).
+#[cfg(windows)]
+fn register_link_scheme() {
+    use std::os::windows::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let key = r"HKCU\Software\Classes\soundpuff";
+    let cmd = format!("\"{}\" \"%1\"", exe.display());
+    for args in [
+        vec!["add", key, "/ve", "/d", "URL:SoundPuff", "/f"],
+        vec!["add", key, "/v", "URL Protocol", "/d", "", "/f"],
+        vec!["add", &format!(r"{key}\shell\open\command"), "/ve", "/d", &cmd, "/f"],
+    ] {
+        let _ = std::process::Command::new("reg").args(&args).creation_flags(0x0800_0000).output();
+    }
+}
+#[cfg(not(windows))]
+fn register_link_scheme() {}
+
 fn main() -> eframe::Result {
     // The sign-in window runs as its own process.
     let args: Vec<String> = std::env::args().collect();
+    // A soundpuff:// link while SoundPuff is already open: hand it over and stop here.
+    if let Some(link) = args.iter().find(|a| deep_link(a).is_some()) {
+        use std::io::Write;
+        if let Ok(mut s) = std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, LINK_PORT).into(), std::time::Duration::from_millis(500)) {
+            let _ = s.write_all(link.as_bytes());
+            return Ok(());
+        }
+    }
+    std::thread::spawn(register_link_scheme);
     update::clean_up();
     if args.get(1).map(String::as_str) == Some("--login") {
         login::run(std::path::PathBuf::from(args.get(2).cloned().unwrap_or_default()), None);
@@ -7147,17 +8817,27 @@ fn keep_maximized_short(hwnd: isize) {
                 return 0;
             }
         }
-        if msg == WM_NCCALCSIZE && wp != 0 {
-            let p = lp as *mut NCCALCSIZE_PARAMS;
-            if unsafe { IsZoomed(h) } != 0 {
-                let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
-                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-                if unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) } != 0 {
-                    let mut w = mi.rcWork;
-                    w.bottom -= 1;
-                    unsafe { (*p).rgrc[0] = w };
+        // Maximized, the window itself is put exactly on the work area (no frame hanging off
+        // the edges or under the taskbar), so the drawing and the window are the same size.
+        // A frame hanging under a taskbar that stays on left a stale strip there on some PCs.
+        if msg == WM_GETMINMAXINFO {
+            let r = unsafe { DefSubclassProc(h, msg, wp, lp) };
+            let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) } != 0 {
+                let (w, m) = (mi.rcWork, mi.rcMonitor);
+                let mm = lp as *mut MINMAXINFO;
+                unsafe {
+                    (*mm).ptMaxPosition.x = w.left - m.left;
+                    (*mm).ptMaxPosition.y = w.top - m.top;
+                    (*mm).ptMaxSize.x = w.right - w.left;
+                    (*mm).ptMaxSize.y = w.bottom - w.top - 1;
                 }
             }
+            return r;
+        }
+        if msg == WM_NCCALCSIZE && wp != 0 {
+            // The whole window is the drawing area, maximized or not.
             return 0;
         }
         unsafe { DefSubclassProc(h, msg, wp, lp) }
@@ -7422,5 +9102,147 @@ mod font_center_tests {
             let after = measure(p, o);
             println!("{p}: off {o:.3}, after shifting {after:.3}");
         }
+    }
+}
+
+/// The lyrics' text size for the panel a painter clips to (as in `karaoke`).
+fn text_size(p: &egui::Painter) -> f32 {
+    (p.clip_rect().height() * 0.05).clamp(24.0, 46.0)
+}
+
+/// How long a line takes to ease to its new place, by how many lines it is from the one
+/// scrolled to (above: negative), as Better Lyrics.
+fn scroll_secs(rel: isize) -> f64 {
+    let i = rel.unsigned_abs() as f64;
+    if rel < 0 { (750.0 + i.min(6.0) * 20.0) / 1000.0 } else { (750.0 + (i + 2.0).ln() * 80.0 + (i + 1.0) * 20.0) / 1000.0 }
+}
+
+/// `cubic-bezier(0.86, 0, 0.2, 1)` at `x` in 0..1: still at first, then quick, then settling.
+fn scroll_ease(x: f32) -> f32 {
+    let bez = |t: f32, a: f32, b: f32| 3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t;
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if bez(mid, 0.86, 0.2) < x { lo = mid } else { hi = mid }
+    }
+    bez((lo + hi) / 2.0, 0.0, 1.0)
+}
+
+/// A line that is only ♪: a break in the singing.
+fn is_break(l: &str) -> bool {
+    !l.trim().is_empty() && l.trim().chars().all(|c| matches!(c, '♪' | '♫' | '♬' | ' '))
+}
+
+/// Lyrics being written for LRCLIB, and timed line by line while the song plays.
+struct LyrEdit {
+    id: u64,
+    track: String,
+    artist: String,
+    album: String,
+    secs: f64,
+    text: String,
+    /// When each non-empty line starts (`None`: not yet marked).
+    times: Vec<Option<f64>>,
+    sync: bool,
+    confirm: bool,
+    sending: bool,
+    /// The finished timing, shown as it will look.
+    preview: Option<lyrics::Lyrics>,
+    /// The 3, 2, 1 before timing: when it began, and where the song starts.
+    count: Option<(Instant, f64)>,
+    /// Changed since the draft was last saved.
+    dirty: bool,
+    /// The marked line −0.1 / +0.1 moves (None: the last one marked).
+    sel: Option<usize>,
+    /// Scrolled away from the line to mark next (lines; 0: following it).
+    scroll: f32,
+    /// Timing it automatically: what it's doing now.
+    auto: Option<std::sync::Arc<std::sync::Mutex<String>>>,
+    /// Breaks put in with B (undoing one takes it out again; a typed ♪ stays).
+    added: std::collections::BTreeSet<usize>,
+    /// The line being dragged to another place.
+    drag: Option<usize>,
+    /// When the draft was last written, so typing doesn't write the file on every key.
+    saved: Instant,
+    /// Also send them to LRCLIB.
+    lrclib: bool,
+}
+
+fn lyr_drafts_path() -> std::path::PathBuf {
+    login::token_path().with_file_name("lyrics_drafts.json")
+}
+
+/// Lyrics left half written, by track id.
+fn lyr_drafts() -> serde_json::Value {
+    std::fs::read_to_string(lyr_drafts_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(|v: &serde_json::Value| v.is_object()).unwrap_or_else(|| serde_json::json!({}))
+}
+
+impl LyrEdit {
+    fn lines(&self) -> Vec<String> {
+        self.text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    }
+    /// The LRC, once every line has a time.
+    fn lrc(&self) -> Option<String> {
+        let lines = self.lines();
+        if lines.is_empty() || self.times.len() != lines.len() || self.times.iter().any(|t| t.is_none()) {
+            return None;
+        }
+        // A break is a time with nothing after it: the singing stops there.
+        let row = |(l, t): (&String, &Option<f64>)| format!("{}{}", lyrics::stamp(t.unwrap_or(0.0)), if is_break(l) { "" } else { l.as_str() });
+        Some(lines.iter().zip(&self.times).map(row).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// Moves a line (with its time) to another place; the numbers follow.
+    fn move_line(&mut self, from: usize, to: usize) {
+        let mut lines = self.lines();
+        if from >= lines.len() || to >= lines.len() {
+            return;
+        }
+        self.times.resize(lines.len(), None);
+        let l = lines.remove(from);
+        lines.insert(to, l);
+        let t = self.times.remove(from);
+        self.times.insert(to, t);
+        self.text = lines.join("\n");
+        let remap = |k: usize| {
+            if k == from {
+                to
+            } else if from < to && k > from && k <= to {
+                k - 1
+            } else if to < from && k >= to && k < from {
+                k + 1
+            } else {
+                k
+            }
+        };
+        self.sel = self.sel.map(remap);
+        self.added = self.added.iter().map(|&k| remap(k)).collect();
+        self.dirty = true;
+    }
+
+    /// The lyrics as text, without the breaks.
+    fn plain(&self) -> String {
+        self.lines().into_iter().filter(|l| !is_break(l)).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// A time typed by hand: `1:23.45`, `[01:23.45]` or `83.45` (seconds).
+fn parse_time(s: &str) -> Option<f64> {
+    let s = s.trim().trim_start_matches('[').trim_end_matches(']');
+    let v = match s.split_once(':') {
+        Some((m, rest)) => m.trim().parse::<f64>().ok()? * 60.0 + rest.trim().parse::<f64>().ok()?,
+        None => s.parse::<f64>().ok()?,
+    };
+    (v.is_finite() && v >= 0.0).then_some(v)
+}
+
+#[cfg(test)]
+mod time_tests {
+    #[test]
+    fn parses_typed_times() {
+        assert_eq!(super::parse_time("[00:47.40]"), Some(47.4));
+        assert_eq!(super::parse_time("1:02.5"), Some(62.5));
+        assert_eq!(super::parse_time("83.45"), Some(83.45));
+        assert_eq!(super::parse_time("abc"), None);
     }
 }

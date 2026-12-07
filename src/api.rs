@@ -25,6 +25,10 @@ pub struct Track {
     pub snipped: bool,
     /// The full-length AAC HLS transcoding, if any.
     pub transcoding: Option<String>,
+    /// Only DRM-protected (encrypted) streams are offered: it can't be played here.
+    pub drm: bool,
+    /// The picked stream's MIME type ("audio/mp4…", "audio/mpeg", "audio/ogg; codecs=opus").
+    pub mime: String,
     pub auth: String,
     pub plays: u64,
     pub genre: String,
@@ -336,6 +340,58 @@ impl Api {
             bad = t;
         }
         false
+    }
+
+    /// Puts the uploader's lyrics on SoundPuff's site (which checks with SoundCloud, using this
+    /// sign-in, that they uploaded the track; the token isn't kept there). Returns the page.
+    pub fn post_lyrics(&self, id: u64, plain: &str, synced: &str) -> Result<String> {
+        let token = self.token.lock().unwrap().clone().context(tl("ログインが必要です"))?;
+        let cid = self.client_id()?;
+        let body = serde_json::json!({ "track_id": id, "plain": plain, "synced": if synced.is_empty() { Value::Null } else { synced.into() }, "client_id": cid });
+        let r = self.http.post(format!("{}/api/lyrics", crate::lyrics::PUFF)).header("Authorization", format!("OAuth {token}")).json(&body).timeout(std::time::Duration::from_secs(20)).send()?;
+        let st = r.status();
+        let v: Value = r.json().unwrap_or_default();
+        if !st.is_success() {
+            bail!("{} ({st})", v["error"].as_str().unwrap_or("error"));
+        }
+        Ok(v["url"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// A signed-in call to SoundPuff's lyrics API.
+    fn puff(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value> {
+        let token = self.token.lock().unwrap().clone().context(tl("ログインが必要です"))?;
+        let cid = self.client_id()?;
+        let mut req = self.http.request(method.clone(), format!("{}{path}", crate::lyrics::PUFF)).header("Authorization", format!("OAuth {token}")).timeout(std::time::Duration::from_secs(20));
+        req = match body {
+            Some(mut b) => {
+                b["client_id"] = cid.into();
+                req.json(&b)
+            }
+            None => req.query(&[("client_id", cid)]),
+        };
+        let r = req.send()?;
+        let st = r.status();
+        let v: Value = r.json().unwrap_or_default();
+        if !st.is_success() {
+            bail!("{} ({st})", v["error"].as_str().unwrap_or("error"));
+        }
+        Ok(v)
+    }
+
+    /// This account may add lyrics to anyone's songs (SoundPuff's admin, for requests).
+    pub fn puff_admin(&self) -> Result<bool> {
+        Ok(self.puff(reqwest::Method::GET, "/api/me", None)?["admin"].as_bool().unwrap_or(false))
+    }
+
+    /// Asks SoundPuff's admin to add a song's lyrics (it goes to their Discord).
+    pub fn request_lyrics(&self, id: u64, lyrics: &str, note: &str) -> Result<()> {
+        self.puff(reqwest::Method::POST, "/api/requests", Some(serde_json::json!({ "track_id": id, "lyrics": lyrics, "note": note })))?;
+        Ok(())
+    }
+
+    /// Admin: the lyrics someone sent with their request for this song.
+    pub fn requested_lyrics(&self, id: u64) -> Result<String> {
+        Ok(self.puff(reqwest::Method::GET, &format!("/api/requests/{id}"), None)?["lyrics"].as_str().unwrap_or("").to_string())
     }
 
     pub fn get(&self, url: &str) -> Result<Value> {
@@ -848,17 +904,18 @@ fn parse_playlist(p: &Value) -> Playlist {
 
 fn parse_track(t: &Value) -> Track {
     let tcs = t["media"]["transcodings"].as_array().cloned().unwrap_or_default();
-    let is_aac_hls = |x: &&Value| x["format"]["protocol"] == "hls" && x["format"]["mime_type"].as_str().is_some_and(|m| m.starts_with("audio/mp4"));
-    let is_mp3_hls = |x: &&Value| x["format"]["protocol"] == "hls" && x["format"]["mime_type"] == "audio/mpeg";
-    // Prefer a full-length one; a snipped track still has its 30 s preview. AAC first; some
-    // tracks (often Go+ previews) only come as MP3.
-    let pick = tcs
-        .iter()
-        .filter(is_aac_hls)
-        .find(|x| x["snipped"] != true)
-        .or_else(|| tcs.iter().filter(is_mp3_hls).find(|x| x["snipped"] != true))
-        .or_else(|| tcs.iter().find(is_aac_hls))
-        .or_else(|| tcs.iter().find(is_mp3_hls));
+    // Plain HLS, or HLS with its own AES-128 (not DRM); AAC, then MP3, then Opus. A full-length
+    // one before a snipped preview (a protected song may still have a playable preview).
+    let rank = |x: &Value| -> Option<(bool, bool, u8)> {
+        let proto = x["format"]["protocol"].as_str()?;
+        if proto != "hls" && proto != "encrypted-hls" {
+            return None;
+        }
+        let m = x["format"]["mime_type"].as_str()?;
+        let codec = if m.starts_with("audio/mp4") { 0 } else if m == "audio/mpeg" { 1 } else if m.contains("opus") { 2 } else { return None };
+        Some((x["snipped"] == true, proto != "hls", codec))
+    };
+    let pick = tcs.iter().filter_map(|x| rank(x).map(|r| (r, x))).min_by_key(|(r, _)| *r).map(|(_, x)| x);
     let art = t["artwork_url"].as_str().or_else(|| t["user"]["avatar_url"].as_str());
     Track {
         id: t["id"].as_u64().unwrap_or(0),
@@ -866,8 +923,10 @@ fn parse_track(t: &Value) -> Track {
         artist: t["user"]["username"].as_str().unwrap_or("").into(),
         duration_ms: t["duration"].as_u64().unwrap_or(0),
         artwork: art.map(|a| a.replace("-large.", "-t300x300.")),
-        snipped: t["policy"] == "SNIP",
+        snipped: t["policy"] == "SNIP" || pick.is_some_and(|x| x["snipped"] == true),
         transcoding: pick.and_then(|x| x["url"].as_str()).map(String::from),
+        mime: pick.and_then(|x| x["format"]["mime_type"].as_str()).unwrap_or("").into(),
+        drm: pick.is_none() && tcs.iter().any(|x| x["format"]["protocol"].as_str().is_some_and(|p| p.contains("encrypted"))),
         auth: t["track_authorization"].as_str().unwrap_or("").into(),
         plays: t["playback_count"].as_u64().unwrap_or(0),
         genre: t["genre"].as_str().unwrap_or("").into(),
