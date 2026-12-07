@@ -26,6 +26,7 @@ h1 { font-size: clamp(26px, 4vw, 36px); margin: 0 0 6px; }
 .lyr .gap { height: 22px; }
 .back { display: inline-block; margin-bottom: 22px; color: var(--dim); }
 .listen { color: var(--orange2); }
+.proxy { color: var(--orange2); font-size: 13px; }
 .acts { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
 .acts .btn { padding: 9px 18px; font-size: 15px; }
 .btn.ghost { background: var(--card); border: 1px solid var(--line); color: var(--text); box-shadow: none; }
@@ -51,7 +52,7 @@ async function list(q) {
   const r = await fetch(`${API}/api/lyrics${q ? "?q=" + encodeURIComponent(q) : ""}`);
   const rows = r.ok ? await r.json() : [];
   document.getElementById("rows").innerHTML = rows.length
-    ? rows.map((x) => `<a class="row" href="?id=${x.track_id}"><img src="${art(x.artwork)}" alt="" loading="lazy"><div><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}</div></div></a>`).join("")
+    ? rows.map((x) => `<a class="row" href="?id=${x.track_id}"><img src="${art(x.artwork)}" alt="" loading="lazy"><div><div class="t">${esc(x.title)}</div><div class="a">${esc(x.artist)}${x.proxy ? ' · <span class="proxy">代行登録</span>' : ""}</div></div></a>`).join("")
     : `<p class="muted">${q ? "見つかりませんでした。" : "まだありません。"}</p>`;
 }
 
@@ -80,7 +81,7 @@ async function song(id) {
   const lines = x.synced ? x.synced.split("\n").map((l) => l.replace(/^(\[\d+:\d+(?:\.\d+)?\])+/, "").trim()) : x.plain.split("\n");
   app.innerHTML = `<a class="back" href="./">← 一覧へ</a>
     <div class="head"><img src="${art(x.artwork)}" alt=""><div><h1>${esc(x.title)}</h1>
-    <div class="muted">${esc(x.artist)}</div>
+    <div class="muted">${esc(x.artist)}${x.proxy ? ' · <span class="proxy">管理者が代行登録</span>' : ""}</div>
     <div class="acts"><a class="btn" href="soundpuff://open?url=${encodeURIComponent(x.permalink)}">SoundPuffで聴く</a>
     <a class="btn ghost" href="${esc(x.permalink)}" target="_blank" rel="noopener">SoundCloudで聴く</a></div></div></div>
     <p class="muted hint">「SoundPuffで聴く」はSoundPuffを入れたPCで開けます。まだの人は<a class="listen" href="../#download">こちら</a>から。</p>
