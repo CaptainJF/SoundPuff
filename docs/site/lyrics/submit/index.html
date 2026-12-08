@@ -34,6 +34,7 @@ iframe { width: 100%; height: 120px; border: 0; border-radius: 12px; margin-top:
 .ln.brk .x { color: var(--dim); }
 .tap { position: sticky; bottom: 12px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 12px; }
 .tap .big { grid-column: 1 / -1; padding: 22px; font-size: 20px; border-radius: 18px; }
+.clock { grid-column: 1 / -1; text-align: center; font-family: ui-monospace, monospace; color: var(--dim); font-size: 13px; }
 .err { color: #ff7a6a; font-size: 14px; margin-top: 8px; }
 .ok { color: #4fd17a; }
 .mine .it { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -71,9 +72,13 @@ iframe { width: 100%; height: 120px; border: 0; border-radius: 12px; margin-top:
 
   <section class="step off" id="s3">
     <h2>3. タイミング</h2>
-    <p class="muted">上のプレイヤーで曲を再生して、歌い出しに合わせて「記録」をタップ。行をタップすると選択でき、−0.1 / +0.1 で時刻を直せます。</p>
+    <p class="muted">「▶︎ 再生」で曲を流して、歌い出しに合わせて「記録」をタップ（iPhone は最初の1回だけ上のプレイヤーの再生ボタンを押してください）。行をタップすると選択でき、−0.1 / +0.1 で時刻を直せます。</p>
     <div class="lines" id="lines"></div>
     <div class="tap">
+      <button class="b" id="back2">« 2秒</button>
+      <button class="b" id="play">▶︎ 再生</button>
+      <button class="b" id="fwd2">2秒 »</button>
+      <div class="clock" id="clock">0:00</div>
       <button class="b" id="undo">1行戻す</button>
       <button class="b" id="brk">休み</button>
       <button class="b" id="reset">最初から</button>
@@ -122,11 +127,16 @@ const pos = () => new Promise((ok) => (widget ? widget.getPosition((ms) => ok(ms
 $("find").onclick = async () => {
   $("e1").textContent = "";
   const r = await fetch(`${API}/api/track?url=${encodeURIComponent($("url").value.trim())}`).catch(() => null);
+  if (r && r.status === 403) { $("e1").textContent = "この曲はアーティストが埋め込みを許可していないため、サイトでは再生できません。SoundPuff アプリから申請してください"; return; }
   if (!r || !r.ok) { $("e1").textContent = "曲が見つかりませんでした（公開されている曲のリンクを貼ってください）"; return; }
   song = await r.json();
   $("song").innerHTML = `<div class="song"><img src="${esc(song.artwork)}" alt=""><div><b>${esc(song.title)}</b><div class="muted">${esc(song.artist)}</div></div></div>
     <iframe id="player" allow="autoplay" src="https://w.soundcloud.com/player/?url=${encodeURIComponent("https://api.soundcloud.com/tracks/" + song.id)}&visual=false&show_comments=false&hide_related=true"></iframe>`;
   widget = SC.Widget($("player"));
+  widget.bind(SC.Widget.Events.PLAY, () => ($("play").textContent = "⏸ 一時停止"));
+  widget.bind(SC.Widget.Events.PAUSE, () => ($("play").textContent = "▶︎ 再生"));
+  widget.bind(SC.Widget.Events.FINISH, () => ($("play").textContent = "▶︎ 再生"));
+  widget.bind(SC.Widget.Events.PLAY_PROGRESS, (e) => { const t = e.currentPosition / 1000; $("clock").textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`; });
   $("s2").classList.remove("off");
   save();
 };
@@ -180,6 +190,10 @@ const nudge = (d) => { if (sel != null && times[sel] != null) { times[sel] = Mat
 $("minus").onclick = () => nudge(-0.1);
 $("plus").onclick = () => nudge(0.1);
 $("del").onclick = () => { if (sel == null) return; lines.splice(sel, 1); times.splice(sel, 1); sel = null; draw(); save(); };
+$("play").onclick = () => widget && widget.toggle();
+const jump = async (d) => { if (widget) widget.seekTo(Math.max(0, (await pos()) + d) * 1000); };
+$("back2").onclick = () => jump(-2);
+$("fwd2").onclick = () => jump(2);
 $("reset").onclick = () => $("ask").classList.add("on");
 $("no").onclick = () => $("ask").classList.remove("on");
 $("yes").onclick = () => { times = lines.map(() => null); sel = null; $("ask").classList.remove("on"); if (widget) widget.seekTo(0); draw(); save(); };
