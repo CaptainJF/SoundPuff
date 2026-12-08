@@ -60,7 +60,7 @@ async function list(q) {
 async function home() {
   document.title = "SoundPuff Lyrics";
   const q = new URLSearchParams(location.search).get("q") || "";
-  app.innerHTML = `<h1>SoundPuff Lyrics</h1><p class="lead">アーティスト本人がSoundPuffで付けた歌詞です。</p>
+  app.innerHTML = `<h1>SoundPuff Lyrics</h1><p class="lead">アーティスト本人がSoundPuffで付けた歌詞です。</p><p style="margin:-14px 0 26px"><a class="btn small" href="submit/">＋ スマホから歌詞を作って申請</a></p>
     <input class="search" id="q" placeholder="曲名・アーティストで検索" value="${esc(q)}"><div class="list" id="rows"></div>`;
   let timer;
   document.getElementById("q").addEventListener("input", (e) => {

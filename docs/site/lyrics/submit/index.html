@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>歌詞を作って申請 · SoundPuff Lyrics</title>
+<meta name="description" content="SoundCloud の曲に、スマホから歌詞とタイミングを付けて SoundPuff Lyrics に申請できます。ログイン不要。">
+<link rel="canonical" href="https://captainjf.github.io/SoundPuff/lyrics/submit/">
+<link rel="icon" href="../../img/logo.png">
+<link rel="stylesheet" href="../../site.css?v=10">
+<style>
+main { max-width: 720px; margin: 0 auto; padding: 32px clamp(14px, 4vw, 28px) 120px; }
+h1 { font-size: clamp(24px, 5vw, 32px); margin: 0 0 6px; }
+h2 { font-size: 17px; margin: 0 0 10px; }
+.muted { color: var(--dim); font-size: 14px; }
+.step { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin-top: 18px; }
+.step.off { opacity: .45; pointer-events: none; }
+input, textarea { width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(0,0,0,.25); color: var(--text); font: inherit; font-size: 16px; outline: none; }
+input:focus, textarea:focus { border-color: var(--orange); }
+textarea { min-height: 200px; resize: vertical; line-height: 1.6; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.b { border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--text); border-radius: 999px; padding: 10px 12px; font: inherit; font-size: 14px; cursor: pointer; white-space: nowrap; }
+.b.main { background: var(--orange); border-color: var(--orange); color: #fff; font-weight: 700; }
+.b:disabled { opacity: .4; }
+.song { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
+.song img { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; }
+iframe { width: 100%; height: 120px; border: 0; border-radius: 12px; margin-top: 12px; }
+.lines { max-height: 46vh; overflow-y: auto; margin-top: 12px; border-radius: 12px; background: rgba(0,0,0,.2); padding: 6px; }
+.ln { display: flex; gap: 10px; padding: 8px 10px; border-radius: 10px; align-items: baseline; }
+.ln .t { font-family: ui-monospace, monospace; font-size: 12px; color: var(--dim); min-width: 62px; }
+.ln.next { background: rgba(255,90,31,.18); }
+.ln.next .x { color: var(--orange2); font-weight: 700; }
+.ln.sel { outline: 1.5px solid var(--orange); }
+.ln.brk .x { color: var(--dim); }
+.tap { position: sticky; bottom: 12px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 12px; }
+.tap .big { grid-column: 1 / -1; padding: 22px; font-size: 20px; border-radius: 18px; }
+.err { color: #ff7a6a; font-size: 14px; margin-top: 8px; }
+.ok { color: #4fd17a; }
+.mine .it { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.mine img { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 60; padding: 20px; }
+.modal.on { display: flex; }
+.modal > div { background: #1d1a23; border-radius: 18px; padding: 22px; max-width: 360px; }
+</style>
+</head>
+<body>
+<div class="glow"></div>
+<header class="top">
+  <a class="brand" href="../../"><img src="../../img/logo.png" alt=""><span>SoundPuff</span></a>
+  <nav><a href="../">Lyrics</a></nav>
+</header>
+<main>
+  <a class="muted" href="../">← 歌詞一覧へ</a>
+  <h1>歌詞を作って申請</h1>
+  <p class="muted">SoundCloud の曲に歌詞とタイミングを付けて送れます。ログインは要りません。管理者が確認してから歌詞サイトと SoundPuff アプリに載ります（1日3件まで）。</p>
+
+  <section class="step" id="s1">
+    <h2>1. 曲のリンク</h2>
+    <input id="url" type="url" inputmode="url" placeholder="https://soundcloud.com/…" autocomplete="off">
+    <div class="row"><button class="b main" id="find">この曲にする</button></div>
+    <div class="err" id="e1"></div>
+    <div id="song"></div>
+  </section>
+
+  <section class="step off" id="s2">
+    <h2>2. 歌詞</h2>
+    <p class="muted">1行ずつ貼り付けてください。間奏などの休みは「♪」だけの行にできます（あとからも入れられます）。</p>
+    <textarea id="text" placeholder="歌詞を貼り付け"></textarea>
+    <div class="row"><button class="b main" id="go">タイミングを付ける</button><button class="b" id="textonly">テキストだけで申請</button></div>
+  </section>
+
+  <section class="step off" id="s3">
+    <h2>3. タイミング</h2>
+    <p class="muted">上のプレイヤーで曲を再生して、歌い出しに合わせて「記録」をタップ。行をタップすると選択でき、−0.1 / +0.1 で時刻を直せます。</p>
+    <div class="lines" id="lines"></div>
+    <div class="tap">
+      <button class="b" id="undo">1行戻す</button>
+      <button class="b" id="brk">休み</button>
+      <button class="b" id="reset">最初から</button>
+      <button class="b" id="minus">−0.1</button>
+      <button class="b" id="plus">+0.1</button>
+      <button class="b" id="del">行を削除</button>
+      <button class="b main big" id="mark">記録</button>
+    </div>
+  </section>
+
+  <section class="step off" id="s4">
+    <h2>4. 申請</h2>
+    <input id="nick" maxlength="30" placeholder="ニックネーム（必須）">
+    <input id="note" maxlength="300" placeholder="ひとこと（任意）" style="margin-top:10px">
+    <div class="row"><button class="b main" id="send">申請する</button></div>
+    <div class="err" id="e4"></div>
+  </section>
+
+  <section class="step mine" id="mine" hidden>
+    <h2>あなたの申請</h2>
+    <p class="muted">このブラウザから送った申請の状況です。</p>
+    <div id="mylist"></div>
+  </section>
+</main>
+
+<div class="modal" id="ask"><div>
+  <h2>最初からやり直しますか？</h2>
+  <p class="muted">記録した時刻がすべて消えます。この操作は元に戻せません。</p>
+  <div class="row" style="justify-content:flex-end"><button class="b" id="no">キャンセル</button><button class="b main" id="yes">やり直す</button></div>
+</div></div>
+
+<script src="https://w.soundcloud.com/player/api.js"></script>
+<script>
+const API = "https://soundpuff-lyrics.yokai-model-viewer.workers.dev";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const isBreak = (l) => /^[♪♫\s]*$/.test(l);
+const stamp = (t) => { const m = Math.floor(t / 60), s = t - m * 60; return `[${String(m).padStart(2, "0")}:${s.toFixed(2).padStart(5, "0")}]`; };
+let song = null, widget = null, lines = [], times = [], sel = null, timed = false;
+
+// Kept in this browser, so a closed tab loses nothing.
+const save = () => localStorage.setItem("lyr-draft", JSON.stringify({ url: $("url").value, text: $("text").value, lines, times }));
+const next = () => { const i = times.findIndex((t) => t == null); return i < 0 ? lines.length : i; };
+const pos = () => new Promise((ok) => (widget ? widget.getPosition((ms) => ok(ms / 1000)) : ok(0)));
+
+$("find").onclick = async () => {
+  $("e1").textContent = "";
+  const r = await fetch(`${API}/api/track?url=${encodeURIComponent($("url").value.trim())}`).catch(() => null);
+  if (!r || !r.ok) { $("e1").textContent = "曲が見つかりませんでした（公開されている曲のリンクを貼ってください）"; return; }
+  song = await r.json();
+  $("song").innerHTML = `<div class="song"><img src="${esc(song.artwork)}" alt=""><div><b>${esc(song.title)}</b><div class="muted">${esc(song.artist)}</div></div></div>
+    <iframe id="player" allow="autoplay" src="https://w.soundcloud.com/player/?url=${encodeURIComponent("https://api.soundcloud.com/tracks/" + song.id)}&visual=false&show_comments=false&hide_related=true"></iframe>`;
+  widget = SC.Widget($("player"));
+  $("s2").classList.remove("off");
+  save();
+};
+
+function start(withTimes) {
+  lines = $("text").value.split("\n").map((l) => l.trim()).filter((l) => l && !/^\[.*\]$/.test(l));
+  if (!lines.length) return;
+  if (!withTimes || times.length !== lines.length) times = lines.map(() => null);
+  timed = true; sel = null;
+  $("s3").classList.remove("off");
+  draw(); save();
+  $("s3").scrollIntoView({ behavior: "smooth" });
+}
+$("go").onclick = () => start(true);
+$("textonly").onclick = () => { timed = false; lines = $("text").value.split("\n").map((l) => l.trim()).filter(Boolean); $("s4").classList.remove("off"); $("s4").scrollIntoView({ behavior: "smooth" }); };
+
+function draw() {
+  const n = next();
+  $("lines").innerHTML = lines.map((l, i) => `<div class="ln${i === n ? " next" : ""}${i === sel ? " sel" : ""}${isBreak(l) ? " brk" : ""}" data-i="${i}"><span class="t">${times[i] != null ? stamp(times[i]).slice(1, -1) : ""}</span><span class="x">${isBreak(l) ? "♪ 休み" : esc(l)}</span></div>`).join("");
+  const el = $("lines").querySelector(".next") || $("lines").querySelector(".sel");
+  if (el) el.scrollIntoView({ block: "center" });
+  const all = n >= lines.length;
+  $("s4").classList.toggle("off", !all);
+  $("mark").disabled = all;
+  ["minus", "plus", "del"].forEach((b) => ($(b).disabled = sel == null));
+  $("brk").textContent = sel != null ? "後ろに休み" : "休み";
+}
+$("lines").onclick = (e) => {
+  const r = e.target.closest(".ln"); if (!r) return;
+  const i = +r.dataset.i; sel = sel === i ? null : i;
+  if (times[i] != null && widget && sel === i) widget.seekTo(Math.max(0, times[i] - 2) * 1000);
+  draw();
+};
+$("mark").onclick = async () => { const n = next(); if (n >= lines.length) return; times[n] = await pos(); sel = null; draw(); save(); };
+$("undo").onclick = () => { const n = next(); if (n > 0) { times[n - 1] = null; if (widget && times[n - 2] != null) widget.seekTo(Math.max(0, times[n - 2]) * 1000); } draw(); save(); };
+$("brk").onclick = async () => {
+  // After the selected line, or else where the song is now, after the last line marked.
+  const n = next();
+  const i = sel != null ? sel : n - 1;
+  if (i < 0 || isBreak(lines[i]) || isBreak(lines[i + 1] || "x")) return;
+  let t = null;
+  if (times[i] != null) {
+    const now = await pos();
+    t = now > times[i] && (sel == null || times[i + 1] == null || now < times[i + 1]) ? now : times[i] + 3;
+    if (times[i + 1] != null) t = Math.max(times[i] + 0.1, Math.min(t, times[i + 1] - 0.1));
+  }
+  lines.splice(i + 1, 0, "♪"); times.splice(i + 1, 0, t);
+  sel = i + 1; draw(); save();
+};
+const nudge = (d) => { if (sel != null && times[sel] != null) { times[sel] = Math.max(0, Math.round((times[sel] + d) * 100) / 100); draw(); save(); } };
+$("minus").onclick = () => nudge(-0.1);
+$("plus").onclick = () => nudge(0.1);
+$("del").onclick = () => { if (sel == null) return; lines.splice(sel, 1); times.splice(sel, 1); sel = null; draw(); save(); };
+$("reset").onclick = () => $("ask").classList.add("on");
+$("no").onclick = () => $("ask").classList.remove("on");
+$("yes").onclick = () => { times = lines.map(() => null); sel = null; $("ask").classList.remove("on"); if (widget) widget.seekTo(0); draw(); save(); };
+
+$("send").onclick = async () => {
+  $("e4").textContent = "";
+  const nick = $("nick").value.trim();
+  if (!nick) { $("e4").textContent = "ニックネームを入れてください"; return; }
+  const synced = timed && times.every((t) => t != null) ? lines.map((l, i) => stamp(times[i]) + (isBreak(l) ? "" : l)).join("\n") : null;
+  const plain = lines.filter((l) => !isBreak(l)).join("\n");
+  $("send").disabled = true;
+  const r = await fetch(`${API}/api/web-requests`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url: song?.permalink || $("url").value.trim(), nickname: nick, note: $("note").value, lyrics: plain, synced }) }).catch(() => null);
+  $("send").disabled = false;
+  const j = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok) { $("e4").textContent = j.error === "3 a day at most" ? "申請は1日3件までです" : "送れませんでした：" + (j.error || "通信エラー"); return; }
+  const mine = JSON.parse(localStorage.getItem("lyr-tickets") || "[]"); mine.unshift(j.ticket);
+  localStorage.setItem("lyr-tickets", JSON.stringify(mine.slice(0, 30)));
+  localStorage.setItem("lyr-nick", nick);
+  localStorage.removeItem("lyr-draft");
+  $("e4").innerHTML = '<span class="ok">申請しました！確認されるとこのページの「あなたの申請」に表示されます。</span>';
+  status();
+};
+
+async function status() {
+  const mine = JSON.parse(localStorage.getItem("lyr-tickets") || "[]");
+  if (!mine.length) return;
+  const r = await fetch(`${API}/api/web-requests?t=${mine.join(",")}`).catch(() => null);
+  const rows = r && r.ok ? await r.json() : [];
+  if (!rows.length) return;
+  $("mine").hidden = false;
+  $("mylist").innerHTML = rows.map((x) => `<div class="it"><img src="${esc(x.artwork)}" alt=""><div><b>${esc(x.title)}</b><div class="muted">${
+    x.accepted ? '<span class="ok">✓ 受理されました！歌詞が登録されています</span>' : x.rejected ? `✗ 却下されました${x.reason ? "：" + esc(x.reason) : ""}` : "確認待ち"
+  }</div></div></div>`).join("");
+}
+
+// Picking up where it was left.
+(() => {
+  $("nick").value = localStorage.getItem("lyr-nick") || "";
+  const d = JSON.parse(localStorage.getItem("lyr-draft") || "null");
+  if (d) {
+    $("url").value = d.url || ""; $("text").value = d.text || "";
+    if (d.url) $("find").onclick().then(() => { if (d.lines?.length) { lines = d.lines; times = d.times; timed = true; $("s3").classList.remove("off"); draw(); } });
+  }
+  status();
+})();
+</script>
+</body>
+</html>
