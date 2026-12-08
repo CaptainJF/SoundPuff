@@ -206,11 +206,12 @@ enum Msg {
     /// The next liked songs of a shuffled Likes queue; `start`: play the first.
     Pending { tracks: Vec<Track>, start: bool },
     /// The lyrics sent with a request, for the admin's editor.
-    LyrRequested { id: u64, text: String },
+    LyrRequested { id: u64, text: String, synced: String, who: String, note: String },
     /// A lyrics request went (or didn't).
     LyrAsked { err: Option<String> },
     /// Lyrics sent to LRCLIB (`Some`: why it failed).
-    LyricsSent { id: u64, err: Option<String> },
+    /// `said`: what to tell when it went through (None: added / taken down).
+    LyricsSent { id: u64, err: Option<String>, said: Option<&'static str> },
     /// A song's lyrics looked up (None: not found, or the lookup failed).
     Lyrics { id: u64, got: Vec<lyrics::Lyrics> },
     /// A like sent from the app: refused, it goes back and the song's page opens instead.
@@ -1622,9 +1623,10 @@ impl App {
                 }
                 Msg::LyrAdmin(on) => self.lyr_admin = Some(on),
                 Msg::LyrNotes(notes) => {
-                    let before = self.lnotes.iter().filter_map(|n| n.accepted).max().unwrap_or(0).max(self.lnotes_seen);
-                    if let Some(n) = notes.iter().filter(|n| n.accepted.is_some_and(|a| a > before)).max_by_key(|n| n.accepted) {
-                        self.toast = Some((format!("🔔 {}「{}」", tl("歌詞リクエストが受理されました！"), n.title), Instant::now()));
+                    let before = self.lnotes.iter().filter_map(|n| n.at()).max().unwrap_or(0).max(self.lnotes_seen);
+                    if let Some(n) = notes.iter().filter(|n| n.at().is_some_and(|a| a > before)).max_by_key(|n| n.at()) {
+                        let head = if n.accepted.is_some() { tl("歌詞リクエストが受理されました！") } else { tl("申請は却下されました") };
+                        self.toast = Some((format!("🔔 {head}「{}」", n.title), Instant::now()));
                     }
                     self.lnotes = notes;
                 }
@@ -1656,10 +1658,20 @@ impl App {
                     }
                 }
                 Msg::LikesAll { .. } | Msg::Pending { .. } => {}
-                Msg::LyrRequested { id, text } => {
-                    if let Some(e) = self.lyr_edit.as_mut().filter(|e| e.id == id && e.text.trim().is_empty()) {
-                        e.text = text;
-                        e.dirty = true;
+                Msg::LyrRequested { id, text, synced, who, note } => {
+                    if let Some(e) = self.lyr_edit.as_mut().filter(|e| e.id == id) {
+                        e.req = Some((who, note));
+                        // Theirs replaces only an empty editor (not lyrics already on the site or a draft).
+                        if e.text.trim().is_empty() {
+                            let rows = lrc_rows(&synced);
+                            if rows.is_empty() {
+                                e.text = text;
+                            } else {
+                                e.text = rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join("\n");
+                                e.times = rows.into_iter().map(|r| r.1).collect();
+                            }
+                            e.dirty = true;
+                        }
                     }
                 }
                 Msg::LyrAsked { err } => match err {
@@ -1692,7 +1704,7 @@ impl App {
                         }
                     }
                 }
-                Msg::LyricsSent { id, err } => match err {
+                Msg::LyricsSent { id, err, said } => match err {
                     None => {
                         let removed = self.lyr_edit.as_ref().is_some_and(|e| e.lines().is_empty());
                         self.lyr_edit = None;
@@ -1701,7 +1713,8 @@ impl App {
                             m.remove(&id.to_string());
                         }
                         let _ = std::fs::write(lyr_drafts_path(), all.to_string());
-                        self.toast = Some((if removed { tl("歌詞サイトから削除しました") } else { tl("歌詞を登録しました。歌詞サイトにも載りました") }.into(), Instant::now()));
+                        self.toast = Some((said.unwrap_or(if removed { tl("歌詞サイトから削除しました") } else { tl("歌詞を登録しました。歌詞サイトにも載りました") }).into(), Instant::now()));
+                        self.lnotes_at = None;
                         if self.lyrics.as_ref().is_some_and(|(i, _)| *i == id) {
                             self.lyrics = None;
                         }
@@ -5290,7 +5303,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
 
     /// Notices whose acceptance hasn't been seen yet.
     fn notes_unread(&self) -> usize {
-        self.lnotes.iter().filter(|n| n.accepted.is_some_and(|a| a > self.lnotes_seen)).count()
+        self.lnotes.iter().filter(|n| n.at().is_some_and(|a| a > self.lnotes_seen)).count()
     }
 
     /// Asks for this account's lyrics requests now and then (every 5 minutes).
@@ -5324,7 +5337,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
     fn notices_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // Looking at them marks them seen.
-        let newest = self.lnotes.iter().filter_map(|n| n.accepted).max().unwrap_or(0);
+        let newest = self.lnotes.iter().filter_map(|n| n.at()).max().unwrap_or(0);
         let seen = self.lnotes_seen;
         if newest > self.lnotes_seen {
             self.lnotes_seen = newest;
@@ -5349,7 +5362,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 let card = Rect::from_min_max(pos2(r.left() + PAD, r.top() + 5.0), pos2((r.left() + PAD + 680.0).min(r.right() - PAD), r.bottom() - 5.0));
                 let p = ui.painter().clone();
                 p.rect_filled(card, CornerRadius::same(12), ink(12));
-                let fresh = n.accepted.is_some_and(|a| a > seen);
+                let fresh = n.at().is_some_and(|a| a > seen);
                 if fresh {
                     p.rect_filled(Rect::from_min_size(card.min, vec2(3.0, card.height())), CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 }, accent());
                 }
@@ -5364,9 +5377,14 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     }
                 }
                 let x = art.right() + 14.0;
-                let (head, line, ok) = match n.accepted {
-                    Some(_) => (format!("✓ {}", tl("歌詞リクエストが受理されました！")), tlf(tl("「{}」に歌詞が登録されました"), &[&n.title]), true),
-                    None => (tl("歌詞リクエストを送信しました").to_string(), tlf(tl("「{}」— 登録されるとここでお知らせします"), &[&n.title]), false),
+                let (head, line, ok) = match (n.accepted, n.rejected) {
+                    (Some(_), _) => (format!("✓ {}", tl("歌詞リクエストが受理されました！")), tlf(tl("「{}」に歌詞が登録されました"), &[&n.title]), true),
+                    (None, Some(_)) => (
+                        format!("✗ {}", tl("申請は却下されました")),
+                        if n.reason.is_empty() { format!("「{}」", n.title) } else { format!("「{}」— {}", n.title, n.reason) },
+                        false,
+                    ),
+                    _ => (tl("歌詞リクエストを送信しました").to_string(), tlf(tl("「{}」— 登録されるとここでお知らせします"), &[&n.title]), false),
                 };
                 let tw = card.right() - x - 150.0;
                 let clip = p.with_clip_rect(Rect::from_min_max(pos2(x, card.top()), pos2(x + tw, card.bottom())));
@@ -5385,7 +5403,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     if resp.clicked() {
                         open = Some(n.track_id);
                     }
-                } else {
+                } else if n.rejected.is_none() {
                     p.rect_filled(b, CornerRadius::same(16), ink(18));
                     p.text(b.center(), egui::Align2::CENTER_CENTER, tl("待機中"), bold(13.0), dim());
                 }
@@ -5779,8 +5797,13 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 if ui.put(r, egui::Button::new(tl("歌詞を登録する")).corner_radius(16)).clicked() {
                     self.open_lyr_edit(&ui.ctx().clone(), t, None);
                 }
-            } else if self.me.is_some() && ui.put(r.expand2(vec2(30.0, 0.0)), egui::Button::new(tl("歌詞の登録をお願いする")).corner_radius(16)).clicked() {
-                self.lyr_ask = Some((t.clone(), String::new(), String::new(), false));
+            } else if self.can_submit(t) {
+                if ui.put(r.expand2(vec2(40.0, 0.0)), egui::Button::new(RichText::new(tl("歌詞を作って申請する")).color(Color32::WHITE)).fill(accent()).corner_radius(16)).on_hover_text(tl("歌詞とタイミングを自分で付けて送ります。管理者が確認して登録します")).clicked() {
+                    self.open_lyr_edit(&ui.ctx().clone(), t, None);
+                }
+                if ui.put(r.translate(vec2(0.0, 42.0)).expand2(vec2(40.0, 0.0)), egui::Button::new(tl("テキストだけで依頼する")).corner_radius(16)).clicked() {
+                    self.lyr_ask = Some((t.clone(), String::new(), String::new(), false));
+                }
             }
             return;
         }
@@ -6077,6 +6100,11 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         self.is_mine(t) || (self.me.is_some() && self.lyr_admin == Some(true))
     }
 
+    /// Anyone else signed in times someone else's song and sends it for the admin to check.
+    fn can_submit(&self, t: &Track) -> bool {
+        self.me.as_ref().is_some_and(|m| m.id != 0) && !self.can_lyric(t)
+    }
+
     /// Asks once per sign-in whether this account is the lyrics admin.
     fn check_lyr_admin(&mut self, ctx: &egui::Context) {
         if self.lyr_admin.is_some() || self.me.as_ref().is_none_or(|m| m.id == 0) {
@@ -6145,7 +6173,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         if send {
             let (api, tx, c, id, l, n) = (self.api.clone(), self.tx.clone(), ctx.clone(), t.id, body.clone(), note.clone());
             std::thread::spawn(move || {
-                let err = api.request_lyrics(id, &l, &n).err().map(|e| e.to_string());
+                let err = api.request_lyrics(id, &l, None, &n).err().map(|e| e.to_string());
                 let _ = tx.send(Msg::LyrAsked { err });
                 c.request_repaint();
             });
@@ -6154,17 +6182,18 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
     }
 
     fn open_lyr_edit(&mut self, ctx: &egui::Context, t: &Track, text: Option<String>) {
-        if !self.can_lyric(t) {
+        let submit = self.can_submit(t);
+        if !self.can_lyric(t) && !submit {
             return;
         }
-        // The admin, for someone else's song: what the requester sent.
-        if !self.is_mine(t) && text.is_none() {
+        // The admin, for someone else's song: what the requester sent (timed, if it was).
+        if !self.is_mine(t) && !submit {
             let (api, tx, c, id) = (self.api.clone(), self.tx.clone(), ctx.clone(), t.id);
             std::thread::spawn(move || {
-                if let Ok(text) = api.requested_lyrics(id)
-                    && !text.trim().is_empty()
+                if let Ok((text, synced, who, note)) = api.requested_lyrics(id)
+                    && !(text.trim().is_empty() && synced.trim().is_empty())
                 {
-                    let _ = tx.send(Msg::LyrRequested { id, text });
+                    let _ = tx.send(Msg::LyrRequested { id, text, synced, who, note });
                     c.request_repaint();
                 }
             });
@@ -6192,19 +6221,16 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             reset_ask: false,
             saved: Instant::now(),
             lrclib: false,
+            submit,
+            req: None,
+            reject: None,
+            note: String::new(),
         };
         // Already on SoundPuff's site: its lines and times, to change just what's wrong.
         if let Some((_, set)) = self.lyrics.as_ref().filter(|(id, _)| *id == t.id)
             && let Some(raw) = set.iter().find(|l| l.source == lyrics::Source::Puff).and_then(|l| l.raw.clone())
         {
-            let rows: Vec<(String, Option<f64>)> = raw
-                .lines()
-                .filter_map(|l| {
-                    let end = l.find(']')? + 1;
-                    let text = l[end..].trim();
-                    Some((if text.is_empty() { "♪".to_string() } else { text.to_string() }, parse_time(&l[..end])))
-                })
-                .collect();
+            let rows = lrc_rows(&raw);
             if !rows.is_empty() {
                 e.text = rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join("
 ");
@@ -6400,9 +6426,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let on_site = self.lyrics.as_ref().is_some_and(|(id, set)| *id == e.id && set.iter().any(|l| l.source == lyrics::Source::Puff));
         let remove = lines.is_empty() && on_site;
         let mut open = true;
-        let (mut send, mut start) = (false, false);
+        let (mut send, mut start, mut reject) = (false, false, false);
         let mmss = |t: f64| format!("{}:{:02}", (t / 60.0) as u64, t as u64 % 60);
-        egui::Window::new(tl("歌詞を登録"))
+        egui::Window::new(if e.submit { tl("歌詞を作って申請") } else { tl("歌詞を登録") })
             .id(egui::Id::new("lyr-edit"))
             .open(&mut open)
             .collapsible(false)
@@ -6433,6 +6459,44 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     });
                     return;
                 }
+                if e.confirm && e.submit {
+                    ui.label(RichText::new(tl("SoundPuffの管理者に申請します。確認されると歌詞サイトに載り、通知でお知らせします")).strong().color(text()));
+                    ui.add_space(6.0);
+                    ui.label(format!("{} — {}  ({})", e.artist, e.track, mmss(e.secs)));
+                    ui.label(if e.lrc().is_some() { tl("タイミング付きで申請します") } else { tl("テキストだけで申請します") });
+                    ui.add_space(6.0);
+                    ui.label(tl("ひとこと（任意）"));
+                    ui.add(egui::TextEdit::singleline(&mut e.note).desired_width(ui.available_width()).char_limit(300));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new(tl("申請する")).strong().color(Color32::WHITE)).fill(accent())).clicked() {
+                            send = true;
+                        }
+                        if ui.button(tl("戻る")).clicked() {
+                            e.confirm = false;
+                        }
+                    });
+                    return;
+                }
+                if let Some(reason) = &mut e.reject {
+                    ui.label(RichText::new(tl("この申請を却下します。理由は本人に通知されます")).strong().color(text()));
+                    ui.add_space(6.0);
+                    ui.add(egui::TextEdit::singleline(reason).hint_text(tl("例：歌詞が違う、タイミングがずれている")).desired_width(ui.available_width()).char_limit(300));
+                    ui.add_space(10.0);
+                    let mut back = false;
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new(tl("却下する")).strong().color(Color32::WHITE)).fill(Color32::from_rgb(200, 60, 60))).clicked() {
+                            reject = true;
+                        }
+                        if ui.button(tl("戻る")).clicked() {
+                            back = true;
+                        }
+                    });
+                    if back {
+                        e.reject = None;
+                    }
+                    return;
+                }
                 if e.confirm {
                     ui.label(RichText::new(tl("SoundPuffの歌詞サイトに載せます（あとから直せます）")).strong().color(text()));
                     ui.add_space(4.0);
@@ -6452,6 +6516,27 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     return;
                 }
                 let mut changed = false;
+                if let Some((who, note)) = &e.req {
+                    let mut rej = false;
+                    egui::Frame::NONE.fill(accent_a(30)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(tlf(tl("{} さんからの申請"), &[who])).strong().color(text()));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button(tl("却下")).on_hover_text(tl("理由を付けて却下します（本人に通知されます）")).clicked() {
+                                    rej = true;
+                                }
+                            });
+                        });
+                        if !note.is_empty() {
+                            ui.label(RichText::new(note).color(dim()));
+                        }
+                        ui.label(RichText::new(tl("中身を確かめて「登録する」と確定・本人に通知されます")).small().color(dim()));
+                    });
+                    if rej {
+                        e.reject = Some(String::new());
+                    }
+                    ui.add_space(6.0);
+                }
                 let w = ui.available_width();
                 egui::Grid::new("lyr-edit-fields").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     for (label, v, hint) in [
@@ -6502,7 +6587,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                         if ui.button(tl("サイトから削除")).clicked() {
                             e.confirm = true;
                         }
-                    } else if ui.add_enabled(ok, egui::Button::new(tl("テキストだけで登録"))).clicked() {
+                    } else if ui.add_enabled(ok, egui::Button::new(if e.submit { tl("テキストだけで申請") } else { tl("テキストだけで登録") })).clicked() {
                         e.times.clear();
                         e.confirm = true;
                     }
@@ -6516,7 +6601,24 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     });
                 });
             });
-        if send {
+        if reject {
+            e.sending = true;
+            let (api, tx, c, id, why) = (self.api.clone(), self.tx.clone(), ctx.clone(), e.id, e.reject.clone().unwrap_or_default());
+            std::thread::spawn(move || {
+                let err = api.reject_request(id, why.trim()).err().map(|e| e.to_string());
+                let _ = tx.send(Msg::LyricsSent { id, err, said: Some(tl("申請を却下しました。本人に通知されます")) });
+                c.request_repaint();
+            });
+        } else if send && e.submit {
+            e.sending = true;
+            let (api, tx, c, id, note) = (self.api.clone(), self.tx.clone(), ctx.clone(), e.id, e.note.trim().to_string());
+            let (plain, synced) = (e.plain(), e.lrc());
+            std::thread::spawn(move || {
+                let err = api.request_lyrics(id, &plain, synced.as_deref(), &note).err().map(|e| e.to_string());
+                let _ = tx.send(Msg::LyricsSent { id, err, said: Some(tl("申請しました。確認されたら通知でお知らせします")) });
+                c.request_repaint();
+            });
+        } else if send {
             e.sending = true;
             let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
             let (id, track, artist, album, secs) = (e.id, e.track.trim().to_string(), e.artist.trim().to_string(), e.album.trim().to_string(), e.secs);
@@ -6528,7 +6630,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 if err.is_none() && to_lrclib {
                     err = lyrics::publish(&api.http, &track, &artist, &album, secs, &plain, &synced).err().map(|e| format!("LRCLIB: {e}"));
                 }
-                let _ = tx.send(Msg::LyricsSent { id, err });
+                let _ = tx.send(Msg::LyricsSent { id, err, said: None });
                 c.request_repaint();
             });
         }
@@ -9398,6 +9500,25 @@ struct LyrEdit {
     saved: Instant,
     /// Also send them to LRCLIB.
     lrclib: bool,
+    /// Someone else's song: sent to the admin to check, not put up.
+    submit: bool,
+    /// The admin, on a song someone sent: who, and their note.
+    req: Option<(String, String)>,
+    /// The admin is turning it down: the reason being typed.
+    reject: Option<String>,
+    /// A word to the admin with what's sent.
+    note: String,
+}
+
+/// An LRC's lines and times (a time with nothing after it is a break, ♪).
+fn lrc_rows(raw: &str) -> Vec<(String, Option<f64>)> {
+    raw.lines()
+        .filter_map(|l| {
+            let end = l.find(']')? + 1;
+            let text = l[end..].trim();
+            Some((if text.is_empty() { "♪".to_string() } else { text.to_string() }, parse_time(&l[..end])))
+        })
+        .collect()
 }
 
 fn lyr_drafts_path() -> std::path::PathBuf {

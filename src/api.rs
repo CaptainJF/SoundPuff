@@ -384,8 +384,9 @@ impl Api {
     }
 
     /// Asks SoundPuff's admin to add a song's lyrics (it goes to their Discord).
-    pub fn request_lyrics(&self, id: u64, lyrics: &str, note: &str) -> Result<()> {
-        self.puff(reqwest::Method::POST, "/api/requests", Some(serde_json::json!({ "track_id": id, "lyrics": lyrics, "note": note })))?;
+    /// With `synced` (an LRC) it's lyrics already timed, for the admin to check and add.
+    pub fn request_lyrics(&self, id: u64, lyrics: &str, synced: Option<&str>, note: &str) -> Result<()> {
+        self.puff(reqwest::Method::POST, "/api/requests", Some(serde_json::json!({ "track_id": id, "lyrics": lyrics, "synced": synced, "note": note })))?;
         Ok(())
     }
 
@@ -398,12 +399,23 @@ impl Api {
             artwork: r["artwork"].as_str().unwrap_or("").to_string(),
             created: r["created"].as_i64().unwrap_or(0),
             accepted: r["accepted"].as_i64(),
+            rejected: r["rejected"].as_i64(),
+            reason: r["reason"].as_str().unwrap_or("").to_string(),
         }).filter(|n| n.track_id != 0).collect()).unwrap_or_default())
     }
 
     /// Admin: the lyrics someone sent with their request for this song.
-    pub fn requested_lyrics(&self, id: u64) -> Result<String> {
-        Ok(self.puff(reqwest::Method::GET, &format!("/api/requests/{id}"), None)?["lyrics"].as_str().unwrap_or("").to_string())
+    /// (lyrics, timed LRC, who, their note) of the open request.
+    pub fn requested_lyrics(&self, id: u64) -> Result<(String, String, String, String)> {
+        let v = self.puff(reqwest::Method::GET, &format!("/api/requests/{id}"), None)?;
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        Ok((s("lyrics"), s("synced"), s("username"), s("note")))
+    }
+
+    /// Admin: turns down the open requests for a song (they're told, with `reason`).
+    pub fn reject_request(&self, id: u64, reason: &str) -> Result<()> {
+        self.puff(reqwest::Method::POST, "/api/reject", Some(serde_json::json!({ "track_id": id, "reason": reason })))?;
+        Ok(())
     }
 
     pub fn get(&self, url: &str) -> Result<Value> {
@@ -1006,4 +1018,14 @@ pub struct LyrNote {
     pub artwork: String,
     pub created: i64,
     pub accepted: Option<i64>,
+    /// Turned down instead, when, and why.
+    pub rejected: Option<i64>,
+    pub reason: String,
+}
+
+impl LyrNote {
+    /// When it was settled (accepted or turned down).
+    pub fn at(&self) -> Option<i64> {
+        self.accepted.or(self.rejected)
+    }
 }
