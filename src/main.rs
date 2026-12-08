@@ -5,6 +5,7 @@
 //! SC_SHOT=path.png with SC_SHOT_DELAY=secs (screenshot the window, then quit).
 
 mod api;
+mod themes;
 mod i18n;
 mod update;
 mod media;
@@ -132,6 +133,11 @@ fn gradient_on() -> bool {
 /// A bar filled with the accent: left to right from the accent to the second colour when
 /// gradients are on.
 fn accent_bar(p: &egui::Painter, r: Rect, round: u8) {
+    if themes::current().glow && r.width() >= 1.0 {
+        for (e, a) in [(7.0, 10u8), (4.0, 18), (2.0, 30)] {
+            p.rect_filled(r.expand(e), round.saturating_add(e as u8), accent_a(a));
+        }
+    }
     if !gradient_on() || r.width() < 1.0 {
         p.rect_filled(r, round, accent());
         return;
@@ -148,6 +154,11 @@ fn accent_bar(p: &egui::Painter, r: Rect, round: u8) {
 }
 /// A disc filled with the accent, the gradient running corner to corner when on.
 fn accent_disc(p: &egui::Painter, c: Pos2, rad: f32) {
+    if themes::current().glow {
+        for (e, a) in [(10.0, 10u8), (6.0, 18), (3.0, 30)] {
+            p.circle_filled(c, rad + e, accent_a(a));
+        }
+    }
     if !gradient_on() {
         p.circle_filled(c, rad, accent());
         return;
@@ -169,15 +180,27 @@ fn accent_disc(p: &egui::Painter, c: Pos2, rad: f32) {
 }
 
 fn bg() -> Color32 {
+    if let Some(t) = themes::custom() {
+        return rgb(t.bg);
+    }
     if light() { Color32::from_rgb(246, 245, 248) } else { rgb(dark().bg) }
 }
 fn text() -> Color32 {
+    if let Some(t) = themes::custom() {
+        return rgb(t.text);
+    }
     if light() { Color32::from_rgb(22, 20, 26) } else { rgb(dark().text) }
 }
 fn dim() -> Color32 {
+    if let Some(t) = themes::custom() {
+        return rgb(t.dim);
+    }
     if light() { Color32::from_rgb(86, 82, 96) } else { rgb(dark().dim) }
 }
 fn faint() -> Color32 {
+    if let Some(t) = themes::custom() {
+        return rgb(t.faint);
+    }
     if light() { Color32::from_rgb(128, 122, 138) } else { rgb(dark().faint) }
 }
 /// A see-through tint of the text colour: hovers, lines, chips.
@@ -189,6 +212,9 @@ fn shade(a: u8) -> Color32 {
     if light() { Color32::from_white_alpha(a) } else { Color32::from_black_alpha(a) }
 }
 fn menu_fill() -> Color32 {
+    if let Some(t) = themes::custom() {
+        return rgb(t.menu);
+    }
     if light() { Color32::WHITE } else { rgb(dark().menu) }
 }
 
@@ -367,6 +393,8 @@ struct App {
     art: HashMap<String, Option<TextureHandle>>,
     queue: Vec<Track>,
     current: Option<usize>,
+    /// A queue row being dragged: which list, its index, and where on it it was grabbed.
+    qdrag: Option<(&'static str, usize, f32)>,
     song: Option<Arc<Song>>,
     loading: bool,
     epoch: u64,
@@ -455,6 +483,8 @@ struct App {
     accent_v: u32,
     accent2_v: Option<u32>,
     gradient: bool,
+    /// The theme picked (themes::ALL).
+    look_i: usize,
     /// What's typed in the colour-code boxes.
     accent_edit: String,
     accent2_edit: String,
@@ -625,6 +655,7 @@ impl App {
             art: HashMap::new(),
             queue: Vec::new(),
             current: None,
+            qdrag: None,
             song: None,
             loading: false,
             epoch: 0,
@@ -697,6 +728,7 @@ impl App {
             accent_v: prefs_get("accent").and_then(|v| ACCENTS.iter().find(|a| a.0 == v).map(|a| a.1).or_else(|| parse_hex(&v))).unwrap_or(ACCENTS[0].1),
             accent2_v: prefs_get("accent2").and_then(|v| parse_hex(&v)),
             gradient: prefs_get("gradient").is_some_and(|v| v == "on"),
+            look_i: prefs_get("look").and_then(|v| themes::by_key(&v)).unwrap_or(themes::PUFF),
             accent_edit: String::new(),
             accent2_edit: String::new(),
             lang: i18n::Lang::from_code(&prefs_get("lang").unwrap_or_default()),
@@ -1052,7 +1084,14 @@ impl App {
             self.bg.paint(&ctx, &p, moved);
             return;
         }
-        self.paint_art_bg(&p, moved, ctx.input(|i| i.time), 80);
+        let th = themes::current();
+        match th.np_cover {
+            Some(v) => self.paint_art_bg(&p, moved, ctx.input(|i| i.time), v),
+            None => {
+                p.rect_filled(moved, 0, bg());
+            }
+        }
+        themes::paint_wash(th, &p, moved);
     }
 
     fn background(&mut self, ctx: &egui::Context) {
@@ -1061,6 +1100,10 @@ impl App {
         p.rect_filled(screen, 0, bg());
         if self.bg.paint(ctx, &p, screen) {
             return;
+        }
+        let th = themes::current();
+        if th.cover.is_none() {
+            themes::paint_wash(th, &p, screen);
         }
         let url = self.current.and_then(|i| self.queue.get(i)).and_then(|t| t.artwork.clone());
         let now = ctx.input(|i| i.time);
@@ -1071,7 +1114,12 @@ impl App {
             self.bg_shown = tex.clone();
             self.bg_fade = now;
         }
-        if self.bg_shown.is_none() { return; }
+        if self.bg_shown.is_none() {
+            if th.cover.is_some() {
+                themes::paint_wash(th, &p, screen);
+            }
+            return;
+        }
         let fade = (((now - self.bg_fade) / 1.2) as f32).clamp(0.0, 1.0);
         let fade = fade * fade * (3.0 - 2.0 * fade);
         if fade >= 1.0 {
@@ -1082,7 +1130,10 @@ impl App {
         let level = self.song.as_ref().filter(|_| !self.paused).map_or(0.0, |s| s.level());
         self.pulse += (level - self.pulse) * 0.15;
         // Darker over the lists, for reading (Now playing paints its own, lighter).
-        self.paint_art_bg(&p, screen, now, 165);
+        if let Some(v) = th.cover {
+            self.paint_art_bg(&p, screen, now, v);
+            themes::paint_wash(th, &p, screen);
+        }
         if self.song.is_some() && !self.paused {
             // ~30 fps is plenty for the glow; hidden or in the background, only the clock moves.
             let (min, focused) = ctx.input(|i| (i.viewport().minimized.unwrap_or(false), i.viewport().focused.unwrap_or(true)));
@@ -3684,6 +3735,7 @@ impl App {
     fn apply_appearance(&mut self, ctx: &egui::Context) {
         i18n::set(self.lang);
         let want = match self.theme {
+            _ if self.look_i != themes::PUFF => themes::ALL[self.look_i.min(themes::ALL.len() - 1)].light,
             1 => true,
             2 => false,
             _ => ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Light),
@@ -3691,11 +3743,13 @@ impl App {
         use std::sync::atomic::Ordering::Relaxed;
         let second = self.accent2_v.unwrap_or_else(|| auto_second(self.accent_v));
         let changed = want != light()
+            || themes::index() != self.look_i
             || DARK_I.load(Relaxed) != self.dark_i
             || ACCENT.load(Relaxed) != self.accent_v
             || ACCENT2.load(Relaxed) != second
             || GRADIENT.load(Relaxed) != self.gradient;
         if changed {
+            themes::set(self.look_i);
             LIGHT.store(want, Relaxed);
             DARK_I.store(self.dark_i, Relaxed);
             ACCENT.store(self.accent_v, Relaxed);
@@ -3710,7 +3764,7 @@ impl App {
         let onoff = |b: bool| if b { "on" } else { "off" };
         let accent = ACCENTS.iter().find(|a| a.1 == self.accent_v).map_or_else(|| format!("#{:06x}", self.accent_v), |a| a.0.to_string());
         let accent2 = self.accent2_v.map_or_else(|| "auto".to_string(), |v| format!("#{v:06x}"));
-        let look = format!("dark={}\naccent={accent}\naccent2={accent2}\ngradient={}\n", DARK[self.dark_i.min(DARK.len() - 1)].key, onoff(self.gradient));
+        let look = format!("look={}\ndark={}\naccent={accent}\naccent2={accent2}\ngradient={}\n", themes::ALL[self.look_i.min(themes::ALL.len() - 1)].key, DARK[self.dark_i.min(DARK.len() - 1)].key, onoff(self.gradient));
         let _ = std::fs::write(prefs_path(), look + &format!("theme={theme}\nlang={}\ndiscord={}\ndiscord_hide_paused={}\nmini={}\nspeed={}\neq={}\nxfade={}\nautoplay={}\nwave_comments={}\nwave={}\nlyrics_offset={:.1}\noutput={}\n", self.lang.code(), onoff(self.discord_on), onoff(self.discord_hide_paused), if self.mini_square { "square" } else { "wide" }, self.speed_i, self.eq_i, self.xfade_i, onoff(self.related_on), onoff(self.wave_comments), onoff(self.wave_on), self.lyrics_offset, self.out_dev.as_deref().unwrap_or("default")));
     }
 
@@ -3722,32 +3776,34 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
         };
-        // Dark palettes: a small picture of each.
-        ui.add_space(16.0);
-        ui.label(RichText::new(tl("ダークテーマの色")).size(14.0).color(dim()));
-        ui.add_space(6.0);
-        let (row, _) = ui.allocate_exact_size(vec2(420.0, 74.0), Sense::hover());
-        let gap = 8.0;
-        let w = (row.width() - gap * (DARK.len() as f32 - 1.0)) / DARK.len() as f32;
-        for (i, d) in DARK.iter().enumerate() {
-            let card = Rect::from_min_size(pos2(row.left() + i as f32 * (w + gap), row.top()), vec2(w, 52.0));
-            let resp = ui.interact(card, ui.id().with(("dark-card", i)), Sense::click());
-            hand(ui, &resp);
-            let p = ui.painter();
-            p.rect_filled(card, 10, rgb(d.bg));
-            // a menu, two lines of text and an accent bar, in that palette
-            let menu = Rect::from_min_size(card.min + vec2(8.0, 8.0), vec2(w * 0.42, 36.0));
-            p.rect_filled(menu, 5, rgb(d.menu));
-            p.rect_filled(Rect::from_min_size(menu.min + vec2(w * 0.48, 4.0), vec2(w * 0.36, 4.0)), 2, rgb(d.text));
-            p.rect_filled(Rect::from_min_size(menu.min + vec2(w * 0.48, 13.0), vec2(w * 0.26, 4.0)), 2, rgb(d.dim));
-            accent_bar(p, Rect::from_min_size(menu.min + vec2(w * 0.48, 26.0), vec2(w * 0.36, 3.0)), 1);
-            let on = self.dark_i == i;
-            let stroke = if on { Stroke::new(2.0, accent()) } else if resp.hovered() { Stroke::new(1.0, ink(90)) } else { Stroke::new(1.0, ink(30)) };
-            p.rect_stroke(card, 10, stroke, egui::StrokeKind::Inside);
-            p.text(pos2(card.center().x, card.bottom() + 12.0), egui::Align2::CENTER_CENTER, tl(d.name), FontId::proportional(12.0), if on { text() } else { dim() });
-            if resp.clicked() && !on {
-                self.dark_i = i;
-                changed = true;
+        if self.look_i == themes::PUFF {
+            // Dark palettes: a small picture of each.
+            ui.add_space(16.0);
+            ui.label(RichText::new(tl("ダークテーマの色")).size(14.0).color(dim()));
+            ui.add_space(6.0);
+            let (row, _) = ui.allocate_exact_size(vec2(420.0, 74.0), Sense::hover());
+            let gap = 8.0;
+            let w = (row.width() - gap * (DARK.len() as f32 - 1.0)) / DARK.len() as f32;
+            for (i, d) in DARK.iter().enumerate() {
+                let card = Rect::from_min_size(pos2(row.left() + i as f32 * (w + gap), row.top()), vec2(w, 52.0));
+                let resp = ui.interact(card, ui.id().with(("dark-card", i)), Sense::click());
+                hand(ui, &resp);
+                let p = ui.painter();
+                p.rect_filled(card, 10, rgb(d.bg));
+                // a menu, two lines of text and an accent bar, in that palette
+                let menu = Rect::from_min_size(card.min + vec2(8.0, 8.0), vec2(w * 0.42, 36.0));
+                p.rect_filled(menu, 5, rgb(d.menu));
+                p.rect_filled(Rect::from_min_size(menu.min + vec2(w * 0.48, 4.0), vec2(w * 0.36, 4.0)), 2, rgb(d.text));
+                p.rect_filled(Rect::from_min_size(menu.min + vec2(w * 0.48, 13.0), vec2(w * 0.26, 4.0)), 2, rgb(d.dim));
+                accent_bar(p, Rect::from_min_size(menu.min + vec2(w * 0.48, 26.0), vec2(w * 0.36, 3.0)), 1);
+                let on = self.dark_i == i;
+                let stroke = if on { Stroke::new(2.0, accent()) } else if resp.hovered() { Stroke::new(1.0, ink(90)) } else { Stroke::new(1.0, ink(30)) };
+                p.rect_stroke(card, 10, stroke, egui::StrokeKind::Inside);
+                p.text(pos2(card.center().x, card.bottom() + 12.0), egui::Align2::CENTER_CENTER, tl(d.name), FontId::proportional(12.0), if on { text() } else { dim() });
+                if resp.clicked() && !on {
+                    self.dark_i = i;
+                    changed = true;
+                }
             }
         }
         // Accent colours, and one of your own.
@@ -3826,6 +3882,73 @@ impl App {
         changed
     }
 
+    /// The themes as small pictures of the app in each, two to a row. True if one was picked.
+    fn theme_cards(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let (gap, w, ph) = (10.0, 205.0, 96.0);
+        let rows = themes::ALL.len().div_ceil(2);
+        let (area, _) = ui.allocate_exact_size(vec2(420.0, rows as f32 * (ph + 44.0)), Sense::hover());
+        for (i, t) in themes::ALL.iter().enumerate() {
+            let pic = Rect::from_min_size(pos2(area.left() + (i % 2) as f32 * (w + gap), area.top() + (i / 2) as f32 * (ph + 44.0)), vec2(w, ph));
+            let resp = ui.interact(pic.expand2(vec2(0.0, 20.0)).translate(vec2(0.0, 20.0)), ui.id().with(("theme-card", i)), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let p = ui.painter().with_clip_rect(pic);
+            // The page, its wash, a sidebar, a few rows, a lit one and the player bar.
+            p.rect_filled(pic, 10, rgb(t.bg));
+            themes::paint_wash(t, &p, pic);
+            if t.cover.is_some() {
+                // a hint of the song's art behind
+                p.circle_filled(pic.center() + vec2(30.0, -6.0), 46.0, Color32::from_rgba_unmultiplied(232, 93, 117, 60));
+                p.circle_filled(pic.center() + vec2(-10.0, 18.0), 40.0, Color32::from_rgba_unmultiplied(106, 90, 205, 55));
+            }
+            let side = Rect::from_min_size(pic.min, vec2(44.0, ph - 16.0));
+            p.rect_filled(side, 0, if t.light { Color32::from_black_alpha(t.side / 3) } else { Color32::from_black_alpha(t.side) });
+            let col = |c: (u8, u8, u8)| rgb(c);
+            let (a1, a2) = (hex_col(t.accent), if t.gradient { hex_col(t.accent2) } else { hex_col(t.accent) });
+            for k in 0..3 {
+                let y = pic.top() + 12.0 + k as f32 * 10.0;
+                p.rect_filled(Rect::from_min_size(pos2(pic.left() + 8.0, y), vec2(if k == 0 { 26.0 } else { 20.0 }, 4.0)), 2, if k == 0 { a1 } else { col(t.dim) });
+            }
+            for k in 0..3 {
+                let y = pic.top() + 12.0 + k as f32 * 18.0;
+                let x = side.right() + 10.0;
+                p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(12.0, 12.0)), 3, lerp_col(a1, a2, k as f32 / 2.0).gamma_multiply(0.85));
+                p.rect_filled(Rect::from_min_size(pos2(x + 18.0, y + 1.0), vec2(if k == 0 { 70.0 } else { 90.0 - k as f32 * 14.0 }, 4.0)), 2, if k == 0 { a1 } else { col(t.text) });
+                p.rect_filled(Rect::from_min_size(pos2(x + 18.0, y + 7.0), vec2(40.0, 3.0)), 2, col(t.faint));
+            }
+            let bar = Rect::from_min_max(pos2(pic.left(), pic.bottom() - 16.0), pic.max);
+            p.rect_filled(bar, 0, rgb(t.menu));
+            let seek = Rect::from_min_size(pos2(bar.left() + 40.0, bar.center().y - 1.5), vec2(w - 80.0, 3.0));
+            p.rect_filled(seek, 2, Color32::from_gray(128).gamma_multiply(0.35));
+            let mut m = egui::Mesh::default();
+            let lit = Rect::from_min_size(seek.min, vec2(seek.width() * 0.45, seek.height()));
+            m.colored_vertex(lit.left_top(), a1);
+            m.colored_vertex(lit.right_top(), a2);
+            m.colored_vertex(lit.right_bottom(), a2);
+            m.colored_vertex(lit.left_bottom(), a1);
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(0, 2, 3);
+            p.add(m);
+            p.circle_filled(pos2(bar.left() + 22.0, bar.center().y), 5.0, a1);
+            let on = self.look_i == i;
+            let pp = ui.painter();
+            let stroke = if on { Stroke::new(2.0, accent()) } else if resp.hovered() { Stroke::new(1.0, ink(90)) } else { Stroke::new(1.0, ink(30)) };
+            pp.rect_stroke(pic, 10, stroke, egui::StrokeKind::Outside);
+            pp.text(pos2(pic.left() + 2.0, pic.bottom() + 8.0), egui::Align2::LEFT_TOP, t.name, bold(13.0), if on { text() } else { dim() });
+            pp.text(pos2(pic.left() + 2.0, pic.bottom() + 25.0), egui::Align2::LEFT_TOP, tl(t.blurb), FontId::proportional(11.5), faint());
+            if resp.clicked() && !on {
+                self.look_i = i;
+                self.accent_v = t.accent;
+                self.accent2_v = Some(t.accent2);
+                self.gradient = t.gradient;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn settings_dialog(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -3843,11 +3966,17 @@ impl App {
             ui.add_space(18.0);
             ui.label(RichText::new(tl("テーマ")).size(14.0).color(dim()));
             ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(vec2(420.0, 34.0), Sense::hover());
-            let mut th = self.theme;
-            if background::segmented(ui, r, &[tl("デバイスに合わせる"), tl("ライト"), tl("ダーク")], &mut th, "set-theme") {
-                self.theme = th;
-                changed = true;
+            changed |= self.theme_cards(ui);
+            if self.look_i == themes::PUFF {
+                ui.add_space(14.0);
+                ui.label(RichText::new(tl("明るさ")).size(14.0).color(dim()));
+                ui.add_space(6.0);
+                let (r, _) = ui.allocate_exact_size(vec2(420.0, 34.0), Sense::hover());
+                let mut th = self.theme;
+                if background::segmented(ui, r, &[tl("デバイスに合わせる"), tl("ライト"), tl("ダーク")], &mut th, "set-theme") {
+                    self.theme = th;
+                    changed = true;
+                }
             }
             changed |= self.look_settings(ui);
             ui.add_space(18.0);
@@ -4720,8 +4849,12 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
     /// One song as a row: cover, title and artist, then plays and length on the right.
     /// `wide` adds the genre as a middle column when there is room.
     fn song_row(&mut self, ui: &mut egui::Ui, r: Rect, t: &Track, salt: (&str, usize), num: Option<usize>, wide: bool) -> egui::Response {
+        self.song_row_s(ui, r, t, salt, num, wide, Sense::click())
+    }
+
+    fn song_row_s(&mut self, ui: &mut egui::Ui, r: Rect, t: &Track, salt: (&str, usize), num: Option<usize>, wide: bool, sense: Sense) -> egui::Response {
         let ctx = ui.ctx().clone();
-        let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(salt), sense);
         let p = ui.painter().clone();
         let playing = self.current.and_then(|i| self.queue.get(i)).is_some_and(|c| c.id == t.id);
         if playing {
@@ -5276,6 +5409,121 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         }
     }
 
+    /// The queue from `start` as rows that can be dragged into a new order: the row picked
+    /// up follows the pointer, the others make room where it would land. The row clicked.
+    fn queue_rows(&mut self, ui: &mut egui::Ui, key: &'static str, start: usize, row_h: f32, numbered: bool, inset: impl Fn(Rect) -> Rect) -> Option<usize> {
+        let ctx = ui.ctx().clone();
+        let queue = self.queue.clone();
+        let n = queue.len().saturating_sub(start);
+        let full = ui.available_width();
+        let (area, _) = ui.allocate_exact_size(vec2(full, n as f32 * row_h), Sense::hover());
+        let ptr = ctx.input(|i| i.pointer.interact_pos());
+        let drag = self.qdrag.filter(|d| d.0 == key && d.1 >= start && d.1 < queue.len());
+        // Where the picked-up row would land, and its top while it follows the pointer.
+        let (target, lifted) = match (drag, ptr) {
+            (Some((_, from, grab)), Some(p)) => {
+                let top = (p.y - grab).clamp(area.top(), (area.bottom() - row_h).max(area.top()));
+                let t = (((top - area.top()) / row_h).round().max(0.0) as usize).min(n.saturating_sub(1)) + start;
+                (Some((from, t)), top)
+            }
+            _ => (None, 0.0),
+        };
+        let mut clicked = None;
+        let mut dropped = None;
+        let mut order: Vec<usize> = (start..queue.len()).collect();
+        if let Some((from, _)) = target {
+            // The lifted one goes last, so it's drawn over the rest.
+            order.retain(|&i| i != from);
+            order.push(from);
+        }
+        for i in order {
+            let t = &queue[i];
+            let slot = match target {
+                Some((from, to)) if i != from => {
+                    let mut k = i - start;
+                    if i > from {
+                        k -= 1;
+                    }
+                    if k + start >= to {
+                        k += 1;
+                    }
+                    k
+                }
+                _ => i - start,
+            };
+            let id = egui::Id::new(("qrow", key, t.id, i));
+            let off = if target.is_some_and(|(from, _)| from == i) {
+                ctx.animate_value_with_time(id, lifted - area.top(), 0.0)
+            } else {
+                ctx.animate_value_with_time(id, slot as f32 * row_h, 0.14)
+            };
+            let r = inset(Rect::from_min_size(pos2(area.left(), area.top() + off), vec2(full, row_h)));
+            if !ui.clip_rect().intersects(r) && !target.is_some_and(|(from, _)| from == i) {
+                continue;
+            }
+            let lifted_row = target.is_some_and(|(from, _)| from == i);
+            if lifted_row {
+                let p = ui.painter();
+                p.add(egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(r, CornerRadius::same(6)));
+                p.rect_filled(r, CornerRadius::same(6), menu_fill());
+            }
+            let resp = self.song_row_s(ui, r, t, (key, i), numbered.then_some(i), numbered, Sense::click_and_drag());
+            if resp.drag_started_by(egui::PointerButton::Primary) && !self.loading {
+                if let Some(p) = ptr {
+                    self.qdrag = Some((key, i, p.y - r.top()));
+                }
+            }
+            if lifted_row && (resp.drag_stopped() || !ctx.input(|i| i.pointer.primary_down())) {
+                dropped = target;
+            }
+            if resp.clicked() && drag.is_none() {
+                clicked = Some(i);
+            }
+        }
+        if target.is_some() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            // Near the list's top or bottom edge, it scrolls along.
+            if let Some(p) = ptr {
+                let clip = ui.clip_rect();
+                let edge = 40.0;
+                let d = if p.y < clip.top() + edge { (clip.top() + edge - p.y).min(edge) } else if p.y > clip.bottom() - edge { -(p.y - clip.bottom() + edge).min(edge) } else { 0.0 };
+                if d != 0.0 {
+                    ui.scroll_with_delta(vec2(0.0, d * 0.4));
+                }
+            }
+            ctx.request_repaint();
+        }
+        if let Some((from, to)) = dropped {
+            self.qdrag = None;
+            self.queue_move(from, to);
+        } else if drag.is_none() && self.qdrag.is_some_and(|d| d.0 == key) && !ctx.input(|i| i.pointer.primary_down()) {
+            self.qdrag = None;
+        }
+        clicked
+    }
+
+    /// Moves the song at `from` to `to` in the queue; the one playing stays the one playing.
+    fn queue_move(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.queue.len() || to >= self.queue.len() {
+            return;
+        }
+        let t = self.queue.remove(from);
+        self.queue.insert(to, t);
+        if let Some(c) = self.current {
+            self.current = Some(if c == from {
+                to
+            } else if from < c && to >= c {
+                c - 1
+            } else if from > c && to <= c {
+                c + 1
+            } else {
+                c
+            });
+        }
+        // Saved again with the new order.
+        self.resume_saved = Default::default();
+    }
+
     fn queue_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut play = None;
@@ -5290,13 +5538,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     ui.label(RichText::new(tl("まだ曲がありません。検索結果から曲を再生すると、ここに並びます。")).color(dim()));
                 });
             }
-            for (i, t) in queue.iter().enumerate() {
-                let (r, _) = ui.allocate_exact_size(vec2(full, 52.0), Sense::hover());
-                let r = Rect::from_min_max(pos2(r.left() + PAD - 8.0, r.top() + 2.0), pos2(r.right() - PAD + 8.0, r.bottom() - 2.0));
-                if self.song_row(ui, r, t, ("queue", i), Some(i), true).clicked() {
-                    play = Some(i);
-                }
-            }
+            play = self.queue_rows(ui, "queue", 0, 52.0, true, |r| Rect::from_min_max(pos2(r.left() + PAD - 8.0, r.top() + 2.0), pos2(r.right() - PAD + 8.0, r.bottom() - 2.0)));
             ui.add_space(24.0);
         });
         if let Some(i) = play {
@@ -5601,13 +5843,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let queue = self.queue.clone();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
         egui::ScrollArea::vertical().id_salt("upnext").auto_shrink([false; 2]).show(&mut child, |ui| {
-            for (i, t) in queue.iter().enumerate().skip(idx) {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-                let r = r.shrink2(vec2(0.0, 2.0));
-                if self.song_row(ui, r, t, ("next", i), None, false).clicked() && i != idx {
-                    clicked = Some(i);
-                }
-            }
+            clicked = self.queue_rows(ui, "next", idx, 56.0, false, |r| r.shrink2(vec2(0.0, 2.0))).filter(|i| Some(*i) != self.current);
             if idx + 1 >= queue.len() {
                 ui.add_space(10.0);
                 ui.label(RichText::new(tl("  キューの最後の曲です")).size(13.0).color(dim()));
@@ -5848,7 +6084,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let pos = self.song.as_ref().map_or(0.0, |s| s.position()) + self.lyrics_offset + lead;
         let cur = lyrics::line_at(&l.lines, pos);
         let wrap = body.width() * 0.86;
-        let size = (body.height() * 0.05).clamp(24.0, 46.0);
+        let size = (body.height() * 0.05).clamp(24.0, 46.0) * themes::current().lyr_scale;
         let gap = size * 0.85;
         // Where each line sits, measured at its resting size.
         let mut ys = Vec::with_capacity(l.lines.len());
@@ -5970,7 +6206,8 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             }
             if on {
                 // A soft glow under the sung line.
-                let glow = p.layout(line.text.clone(), font.clone(), Color32::from_white_alpha((14.0 * a * alpha) as u8), wrap);
+                let glow_col = if themes::current().lyr_accent_glow { accent_a((34.0 * a * alpha) as u8) } else { Color32::from_white_alpha((14.0 * a * alpha) as u8) };
+                let glow = p.layout(line.text.clone(), font.clone(), glow_col, wrap);
                 for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (-1.5, 1.5), (1.5, -1.5)] {
                     p.galley(pos2(x + dx, screen_y + dy), glow.clone(), Color32::WHITE);
                 }
@@ -8010,7 +8247,7 @@ impl eframe::App for App {
         let lin = ui.ctx().animate_bool_with_time(egui::Id::unique("np-view"), self.np_open && self.current.is_some(), 0.28);
         let np_t = 1.0 - (1.0 - lin).powi(3);
         let np_up = lin >= 1.0;
-        egui::Panel::left("sidebar").exact_size({ let t = self.side_collapse(ui.ctx()); SIDEBAR_W + (RAIL_W - SIDEBAR_W) * t }).resizable(false).frame(egui::Frame::NONE.fill(if self.bg.active() { self.bg.panel_fill() } else { shade(70) })).show(ui, |ui| self.sidebar(ui));
+        egui::Panel::left("sidebar").exact_size({ let t = self.side_collapse(ui.ctx()); SIDEBAR_W + (RAIL_W - SIDEBAR_W) * t }).resizable(false).frame(egui::Frame::NONE.fill(if self.bg.active() { self.bg.panel_fill() } else { shade(themes::current().side) })).show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             self.top_bar(ui);
             if let Some(e) = &self.error {
@@ -9026,7 +9263,7 @@ fn setup_style(ctx: &egui::Context) {
 fn set_visuals(ctx: &egui::Context) {
     let mut v = if light() { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = bg();
-    v.extreme_bg_color = if light() { Color32::WHITE } else { lerp_col(rgb(dark().menu), Color32::WHITE, 0.03) };
+    v.extreme_bg_color = if light() { Color32::WHITE } else { lerp_col(menu_fill(), Color32::WHITE, 0.03) };
     v.selection.bg_fill = accent_a(110);
     v.selection.stroke = Stroke::new(1.0, text());
     v.text_cursor.stroke = Stroke::new(2.0, accent());
