@@ -1832,8 +1832,11 @@ impl App {
     // pages of sections, a slim player bar with the seek line along its top edge. ----
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.max_rect();
-        window_drag(ui, Rect::from_min_size(rect.min, vec2(rect.width(), 62.0)), "side-drag");
+        let mut rect = ui.max_rect();
+        // Below macOS's traffic lights (their strip moves the window too).
+        let lights = traffic_lights(ui.ctx()).y;
+        window_drag(ui, Rect::from_min_size(rect.min, vec2(rect.width(), 62.0 + lights)), "side-drag");
+        rect.min.y += lights;
         let p = ui.painter().with_clip_rect(rect);
         // Labels fade over the first two thirds of folding (and back in late), as ytm-rs's.
         let t = self.side_collapse(ui.ctx());
@@ -4024,7 +4027,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let p = n.painter().clone();
         let fs = self.fullscreen;
         // ⌄ closes now playing (and leaves full screen).
-        let cr = if fs { Rect::from_center_size(pos2(s.left() + 51.0, s.top() + 41.0), Vec2::splat(34.0)) } else { Rect::from_min_size(pos2(s.left() + NOTCH_PAD_EDGE, s.top() + NOTCH_TOP), NOTCH_BUTTON) };
+        let cr = if fs { Rect::from_center_size(pos2(s.left() + 51.0, s.top() + 41.0), Vec2::splat(34.0)) } else { Rect::from_min_size(pos2(s.left() + traffic_lights(&ctx).x + NOTCH_PAD_EDGE, s.top() + NOTCH_TOP), NOTCH_BUTTON) };
         let close = n.interact(cr, egui::Id::unique("np-notch-close"), Sense::click());
         let h = ctx.animate_bool_with_time(close.id.with("h"), close.hovered(), 0.12);
         if fs {
@@ -4046,7 +4049,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         }
 
         // The ⋯ button, just inside the line (in full screen, a round one in the corner).
-        let line_x = s.right() - NOTCH_PAD_EDGE - BUTTONS_W - NOTCH_SEP;
+        let line_x = s.right() - NOTCH_PAD_EDGE - BUTTONS_W - BUTTONS_SEP;
         let dots = if fs { Rect::from_center_size(pos2(s.right() - 50.0, s.top() + 41.0), Vec2::splat(34.0)) } else { Rect::from_min_size(pos2(line_x - NOTCH_BUTTON.x, s.top() + NOTCH_TOP), NOTCH_BUTTON) };
         // Their full width, and where the pointer brings them out, as last frame.
         let state = egui::Id::unique("np-notch-extras");
@@ -8126,9 +8129,23 @@ const NOTCH_PAD_IN: f32 = 8.0;
 const NOTCH_FLARE: f32 = 8.0;
 const NOTCH_CURVE: u8 = 14;
 const NOTCH_SEP: f32 = 7.0;
-const BUTTONS_W: f32 = 3.0 * NOTCH_BUTTON.x + 2.0 * NOTCH_GAP;
+/// The window's own minimize, maximize and close (not on macOS, which has its traffic lights).
+const OWN_BUTTONS: bool = cfg!(not(target_os = "macos"));
+const BUTTONS_W: f32 = if OWN_BUTTONS { 3.0 * NOTCH_BUTTON.x + 2.0 * NOTCH_GAP } else { 0.0 };
+/// The gap (and line) between a page's buttons and the window's; none without them.
+const BUTTONS_SEP: f32 = if OWN_BUTTONS { NOTCH_SEP } else { 0.0 };
+
+/// Room kept at the top left for macOS's traffic lights: (width, height). None elsewhere,
+/// nor in full screen, where they're gone.
+fn traffic_lights(ctx: &egui::Context) -> Vec2 {
+    if cfg!(target_os = "macos") && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        vec2(76.0, 24.0)
+    } else {
+        Vec2::ZERO
+    }
+}
 /// Room kept at the top right (the notch at its widest, and its curve).
-const CHROME_W: f32 = NOTCH_PAD_EDGE + BUTTONS_W + NOTCH_SEP + 2.0 * NOTCH_BUTTON.x + NOTCH_GAP + NOTCH_PAD_IN + NOTCH_FLARE;
+const CHROME_W: f32 = NOTCH_PAD_EDGE + BUTTONS_W + BUTTONS_SEP + 2.0 * NOTCH_BUTTON.x + NOTCH_GAP + NOTCH_PAD_IN + NOTCH_FLARE;
 
 fn is_maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized.unwrap_or(false))
@@ -8146,7 +8163,7 @@ fn notch_items_layer() -> egui::LayerId {
 /// The `k`th slot for a page's buttons in the notch, counted from the line inwards.
 fn notch_slot(ctx: &egui::Context, k: usize) -> Rect {
     let s = ctx.content_rect();
-    let right = s.right() - NOTCH_PAD_EDGE - BUTTONS_W - NOTCH_SEP - k as f32 * (NOTCH_BUTTON.x + NOTCH_GAP);
+    let right = s.right() - NOTCH_PAD_EDGE - BUTTONS_W - BUTTONS_SEP - k as f32 * (NOTCH_BUTTON.x + NOTCH_GAP);
     Rect::from_min_size(pos2(right - NOTCH_BUTTON.x, s.top() + NOTCH_TOP), NOTCH_BUTTON)
 }
 
@@ -8186,7 +8203,7 @@ fn window_chrome(ctx: &egui::Context, items_w: f32, left_notch: bool) {
     let max = is_maximized(ctx);
     let px = 1.0 / ctx.pixels_per_point();
     let snap = |x: f32| (x / px).round() * px;
-    let w = NOTCH_PAD_EDGE + BUTTONS_W + if items_w > 0.0 { NOTCH_SEP + items_w } else { 0.0 } + NOTCH_PAD_IN;
+    let w = NOTCH_PAD_EDGE + BUTTONS_W + if items_w > 0.0 { BUTTONS_SEP + items_w } else { 0.0 } + NOTCH_PAD_IN;
     let body = Rect::from_min_max(pos2(snap(s.right() - w), s.top()), pos2(s.right(), snap(s.top() + NOTCH_H)));
     egui::Area::new(notch_layer().id).order(egui::Order::Foreground).fixed_pos(s.min).show(ctx, |ui| {
         ui.set_clip_rect(s);
@@ -8217,7 +8234,7 @@ fn window_chrome(ctx: &egui::Context, items_w: f32, left_notch: bool) {
         p.add(mesh);
         // The left one (now playing's ⌄), mirrored.
         if left_notch {
-            let lb = Rect::from_min_max(s.min, pos2(snap(s.left() + NOTCH_PAD_EDGE + NOTCH_BUTTON.x + NOTCH_PAD_IN), snap(s.top() + NOTCH_H)));
+            let lb = Rect::from_min_max(s.min, pos2(snap(s.left() + traffic_lights(ctx).x + NOTCH_PAD_EDGE + NOTCH_BUTTON.x + NOTCH_PAD_IN), snap(s.top() + NOTCH_H)));
             p.rect_filled(lb, egui::CornerRadius { se: NOTCH_CURVE, ..Default::default() }, fill);
             let (k, c) = (lb.right_top(), pos2(lb.right() + NOTCH_FLARE, lb.top() + NOTCH_FLARE));
             let (from, to) = (-std::f32::consts::FRAC_PI_2, -std::f32::consts::PI);
@@ -8240,13 +8257,13 @@ fn window_chrome(ctx: &egui::Context, items_w: f32, left_notch: bool) {
         // The notch moves the window too, between its buttons.
         window_drag(ui, body, "notch");
         // The line between a page's buttons and the window's.
-        if items_w > 0.0 {
+        if OWN_BUTTONS && items_w > 0.0 {
             let x = s.right() - NOTCH_PAD_EDGE - BUTTONS_W - NOTCH_SEP / 2.0;
             let mid = s.top() + NOTCH_TOP + NOTCH_BUTTON.y / 2.0;
             p.vline(x, mid - 7.0..=mid + 7.0, Stroke::new(1.0, ink((0.18 * 255.0) as u8)));
         }
         let left = s.right() - NOTCH_PAD_EDGE - BUTTONS_W;
-        for i in 0..3 {
+        for i in 0..if OWN_BUTTONS { 3 } else { 0 } {
             let r = Rect::from_min_size(pos2(left + i as f32 * (NOTCH_BUTTON.x + NOTCH_GAP), s.top() + NOTCH_TOP), NOTCH_BUTTON);
             // From the window's top edge, and close to its right edge (a throw into the corner).
             let hit = Rect::from_min_max(pos2(r.left(), s.top()), pos2(if i == 2 { s.right() } else { r.right() }, body.bottom()));
@@ -8294,7 +8311,8 @@ fn window_chrome(ctx: &egui::Context, items_w: f32, left_notch: bool) {
             }
         }
     });
-    if max {
+    // macOS's own frame resizes it.
+    if max || !OWN_BUTTONS {
         return;
     }
     // Resize by the edges and corners.
@@ -9053,7 +9071,18 @@ fn main() -> eframe::Result {
     if args.get(1).map(String::as_str) == Some("--refresh") {
         login::run(std::path::PathBuf::from(args.get(2).cloned().unwrap_or_default()), Some(args.get(3).cloned().unwrap_or_default()));
     }
-    let mut viewport = egui::ViewportBuilder::default().with_title("SoundPuff").with_decorations(false).with_inner_size([1280.0, 800.0]).with_min_inner_size([820.0, 520.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("SoundPuff").with_inner_size([1280.0, 800.0]).with_min_inner_size([820.0, 520.0]);
+    // Windows and Linux: no frame, the app draws its own. macOS: the system's frame (shadow,
+    // round corners, resizing, full screen, traffic lights) with no title bar, the app drawn
+    // up to the window's top.
+    #[cfg(not(target_os = "macos"))]
+    {
+        viewport = viewport.with_decorations(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        viewport = viewport.with_decorations(true).with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    }
     if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
         let img = img.to_rgba8();
         viewport = viewport.with_icon(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() });
