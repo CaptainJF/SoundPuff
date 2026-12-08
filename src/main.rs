@@ -6189,6 +6189,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             auto: None,
             added: Default::default(),
             drag: None,
+            reset_ask: false,
             saved: Instant::now(),
             lrclib: false,
         };
@@ -6253,7 +6254,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
 
     /// The keys while timing: Space / Enter mark, ↑ undoes, ← / → 2 s, Esc pauses.
     fn lyr_keys(&mut self, ctx: &egui::Context) {
-        if !self.lyr_syncing() || ctx.egui_wants_keyboard_input() {
+        if !self.lyr_syncing() || ctx.egui_wants_keyboard_input() || self.lyr_edit.as_ref().is_some_and(|e| e.reset_ask) {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::B)) {
@@ -6314,6 +6315,8 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             e.times[i] = Some(pos);
             e.dirty = true;
             e.scroll = 0.0;
+            // On to the next line: a break selected by B lets go.
+            e.sel = None;
         }
     }
 
@@ -6340,6 +6343,8 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             e.added = e.added.iter().map(|&k| if k >= next { k + 1 } else { k }).collect();
             e.added.insert(next);
         }
+        // Selected, so −0.1 / +0.1 move it straight away if it went in late.
+        e.sel = Some(next);
         e.dirty = true;
         e.scroll = 0.0;
     }
@@ -6687,7 +6692,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             let fade = (1.0 - ((y - mid).abs() / (area.height() / 2.0)).powi(2)).clamp(0.0, 1.0);
             let col = style(i).1.gamma_multiply(0.25 + 0.75 * fade);
             let gy = y - g.size().y / 2.0;
-            let sel = self.lyr_edit.as_ref().and_then(|e| e.sel).filter(|&s| s < next);
+            let sel = self.lyr_edit.as_ref().and_then(|e| e.sel);
             // The line being sung gets the same frame as a selected one, without a click.
             let framed = Some(i) == sel || (Some(i) == sung && playing);
             if i == next || framed {
@@ -6699,7 +6704,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             }
             {
                 let row_r = Rect::from_min_max(pos2(x + 80.0, y - hh), pos2(area.right(), y + hh));
-                let tip = if i < next { tl("クリックで選択、長押しでドラッグして移動") } else { tl("長押しでドラッグして移動") };
+                let tip = tl("クリックで選択、長押しでドラッグして移動");
                 let resp = ui.interact(row_r.intersect(area), ui.scope_id().with(("lyr-row", i)), Sense::click_and_drag()).on_hover_text(tip);
                 if resp.hovered() {
                     ctx.set_cursor_icon(if drag.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::PointingHand });
@@ -6715,7 +6720,6 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 }
                 if resp.clicked()
                     && drag.is_none()
-                    && i < next
                     && let Some(e) = &mut self.lyr_edit
                 {
                     e.sel = if e.sel == Some(i) { None } else { Some(i) };
@@ -6864,11 +6868,59 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 e.dirty = true;
             }
         }
+        // The clicked line: a break after it, or out with it.
+        let picked = self.lyr_edit.as_ref().and_then(|e| e.sel).filter(|&s| s < lines.len());
+        if let Some(i) = picked {
+            let can_break = !is_break(&lines[i]) && !lines.get(i + 1).is_some_and(|l| is_break(l));
+            if child.add_enabled(can_break, egui::Button::new(tl("後ろに休み"))).on_hover_text(tl("選んだ行の後ろに休みを入れます。時刻は −0.1 / +0.1 で合わせられます")).clicked() {
+                let at = if playing { Some(pos) } else { None };
+                if let Some(e) = &mut self.lyr_edit {
+                    e.break_after(i, at);
+                }
+            }
+            if child.button(tl("行を削除")).on_hover_text(tl("選んだ行を消します")).clicked()
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.delete_line(i);
+            }
+        }
         if child.button(tl("最初から")).clicked()
             && let Some(e) = &mut self.lyr_edit
         {
-            e.times.iter_mut().for_each(|t| *t = None);
-            self.lyr_start();
+            e.reset_ask = true;
+        }
+        if self.lyr_edit.as_ref().is_some_and(|e| e.reset_ask) {
+            let modal = egui::Modal::new(egui::Id::unique("lyr-reset"))
+                .backdrop_color(Color32::from_black_alpha(150))
+                .frame(egui::Frame::NONE.fill(menu_fill()).corner_radius(CornerRadius::same(18)).inner_margin(egui::Margin::same(24)).stroke(Stroke::new(1.0, ink(16))));
+            let mut answer = None;
+            let resp = modal.show(&ctx, |ui| {
+                ui.set_width(360.0);
+                ui.label(RichText::new(tl("最初からやり直しますか？")).font(bold(18.0)).color(text()));
+                ui.add_space(8.0);
+                ui.label(RichText::new(tl("記録した時刻がすべて消えます。この操作は元に戻せません。")).color(dim()));
+                ui.add_space(18.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(RichText::new(tl("やり直す")).color(accent())).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button(tl("キャンセル")).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if resp.should_close() {
+                answer = answer.or(Some(false));
+            }
+            if let Some(yes) = answer
+                && let Some(e) = &mut self.lyr_edit
+            {
+                e.reset_ask = false;
+                if yes {
+                    e.times.iter_mut().for_each(|t| *t = None);
+                    self.lyr_start();
+                }
+            }
         }
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(top_row).layout(egui::Layout::right_to_left(egui::Align::Center)));
         right.scope(|ui| {
@@ -9340,6 +9392,8 @@ struct LyrEdit {
     added: std::collections::BTreeSet<usize>,
     /// The line being dragged to another place.
     drag: Option<usize>,
+    /// 「最初から」 was pressed: asking whether to really clear every time.
+    reset_ask: bool,
     /// When the draft was last written, so typing doesn't write the file on every key.
     saved: Instant,
     /// Also send them to LRCLIB.
@@ -9368,6 +9422,47 @@ impl LyrEdit {
         // A break is a time with nothing after it: the singing stops there.
         let row = |(l, t): (&String, &Option<f64>)| format!("{}{}", lyrics::stamp(t.unwrap_or(0.0)), if is_break(l) { "" } else { l.as_str() });
         Some(lines.iter().zip(&self.times).map(row).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// Takes a line (with its time) out.
+    fn delete_line(&mut self, i: usize) {
+        let mut lines = self.lines();
+        if i >= lines.len() {
+            return;
+        }
+        self.times.resize(lines.len(), None);
+        lines.remove(i);
+        self.times.remove(i);
+        self.text = lines.join("
+");
+        self.added = self.added.iter().filter(|&&k| k != i).map(|&k| if k > i { k - 1 } else { k }).collect();
+        self.sel = None;
+        self.dirty = true;
+    }
+
+    /// Puts a break after line `i`, at `at` (or, without one, a little after that line's time
+    /// and before the next one's); it comes out selected, for nudging.
+    fn break_after(&mut self, i: usize, at: Option<f64>) {
+        let mut lines = self.lines();
+        if i >= lines.len() || is_break(&lines[i]) || lines.get(i + 1).is_some_and(|l| is_break(l)) {
+            return;
+        }
+        self.times.resize(lines.len(), None);
+        let t = self.times[i].map(|t| {
+            let nxt = self.times.get(i + 1).copied().flatten();
+            let mut v = at.filter(|&a| a > t).unwrap_or(t + 3.0);
+            if let Some(n) = nxt {
+                v = v.min(((t + n) / 2.0).max(n - 1.0)).max(t + 0.1);
+            }
+            (v * 100.0).round() / 100.0
+        });
+        lines.insert(i + 1, "♪".into());
+        self.times.insert(i + 1, t);
+        self.text = lines.join("
+");
+        self.added = self.added.iter().map(|&k| if k > i { k + 1 } else { k }).collect();
+        self.sel = Some(i + 1);
+        self.dirty = true;
     }
 
     /// Moves a line (with its time) to another place; the numbers follow.
