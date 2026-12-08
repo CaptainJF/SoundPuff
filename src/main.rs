@@ -197,6 +197,10 @@ enum Msg {
     LyrAuto { id: u64, got: Result<Vec<f64>, String> },
     /// Whether this account is SoundPuff's lyrics admin.
     LyrAdmin(bool),
+    /// This account's lyrics requests (for the notices).
+    LyrNotes(Vec<api::LyrNote>),
+    /// A notice's song: play it with its lyrics open.
+    NoteTrack(Track),
     /// Every liked song's id (for shuffling all of them); `start`: nothing's playing yet.
     LikesAll { ids: Vec<u64>, start: bool },
     /// The next liked songs of a shuffled Likes queue; `start`: play the first.
@@ -318,6 +322,7 @@ enum View {
     Home,
     Search,
     Queue,
+    Notices,
     Library(Lib),
 }
 
@@ -331,6 +336,11 @@ struct App {
     lyr_edit: Option<LyrEdit>,
     /// SoundPuff's lyrics admin (None: not asked yet for this sign-in).
     lyr_admin: Option<bool>,
+    /// The notices: this account's lyrics requests, the newest acceptance seen (ms), when
+    /// they were last asked for.
+    lnotes: Vec<api::LyrNote>,
+    lnotes_seen: i64,
+    lnotes_at: Option<Instant>,
     /// The queue came from the account's Likes: shuffling it takes in every liked song.
     likes_q: bool,
     /// Liked songs still to come in a shuffled Likes queue (ids; fetched 50 at a time).
@@ -591,6 +601,9 @@ impl App {
             out_menu: None,
             lyr_edit: None,
             lyr_admin: None,
+            lnotes: Vec::new(),
+            lnotes_seen: std::fs::read_to_string(login::token_path().with_file_name("notices.txt")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0),
+            lnotes_at: None,
             likes_q: false,
             pending: Vec::new(),
             pending_loading: false,
@@ -1608,6 +1621,21 @@ impl App {
                     }
                 }
                 Msg::LyrAdmin(on) => self.lyr_admin = Some(on),
+                Msg::LyrNotes(notes) => {
+                    let before = self.lnotes.iter().filter_map(|n| n.accepted).max().unwrap_or(0).max(self.lnotes_seen);
+                    if let Some(n) = notes.iter().filter(|n| n.accepted.is_some_and(|a| a > before)).max_by_key(|n| n.accepted) {
+                        self.toast = Some((format!("🔔 {}「{}」", tl("歌詞リクエストが受理されました！"), n.title), Instant::now()));
+                    }
+                    self.lnotes = notes;
+                }
+                Msg::NoteTrack(t) => {
+                    let at = self.current.map_or(0, |i| i + 1).min(self.queue.len());
+                    self.queue.insert(at, t);
+                    self.play(ctx, at);
+                    self.np_open = true;
+                    self.np_side = true;
+                    self.np_tab = NpTab::Lyrics;
+                }
                 Msg::LikesAll { ids, start } if self.likes_q => {
                     // What's played and playing stays; everything else liked comes after, shuffled.
                     let keep = self.current.map_or(0, |i| i + 1).min(self.queue.len());
@@ -1825,7 +1853,12 @@ impl App {
         }
 
         let mut y = rect.top() + 72.0;
-        for (view, label) in [(View::Home, tl("ホーム")), (View::Search, tl("検索")), (View::Queue, tl("再生キュー"))] {
+        let unread = self.notes_unread();
+        let mut navs = vec![(View::Home, tl("ホーム")), (View::Search, tl("検索")), (View::Queue, tl("再生キュー"))];
+        if self.me.is_some() {
+            navs.push((View::Notices, tl("通知")));
+        }
+        for (view, label) in navs {
             let r = Rect::from_min_size(pos2(rect.left() + 10.0, y), vec2(rect.width() - 20.0, 38.0));
             let resp = ui.interact(r, ui.scope_id().with(("nav", label)), Sense::click());
             let resp = if self.side_rail { resp.on_hover_text(label) } else { resp };
@@ -1840,10 +1873,19 @@ impl App {
             match view {
                 View::Search => icon_search(&p, ic, col),
                 View::Queue => icon_queue(&p, ic, col),
+                View::Notices => crate::icons::paint(&p, crate::icons::BELL, ic, 19.0, col),
                 View::Library(_) => {}
                 View::Home => icon_home(&p, ic, col),
             }
             emoji::text(&pt, pos2(r.left() + 46.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.5), col);
+            if view == View::Notices && unread > 0 {
+                let s = unread.to_string();
+                let w = 10.0 + 7.0 * s.len() as f32;
+                let at = if self.side_rail { pos2(r.left() + 31.0, r.center().y - 9.0) } else { pos2(r.right() - 12.0 - w / 2.0, r.center().y) };
+                let b = Rect::from_center_size(at, vec2(w.max(18.0), 18.0));
+                p.rect_filled(b, CornerRadius::same(9), accent());
+                pt.text(b.center(), egui::Align2::CENTER_CENTER, s, bold(11.5), Color32::WHITE);
+            }
             if view == View::Queue && !self.queue.is_empty() {
                 emoji::text(&pt, pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, self.queue.len().to_string(), FontId::proportional(12.0), faint());
             }
@@ -5246,6 +5288,121 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         }
     }
 
+    /// Notices whose acceptance hasn't been seen yet.
+    fn notes_unread(&self) -> usize {
+        self.lnotes.iter().filter(|n| n.accepted.is_some_and(|a| a > self.lnotes_seen)).count()
+    }
+
+    /// Asks for this account's lyrics requests now and then (every 5 minutes).
+    fn poll_notes(&mut self, ctx: &egui::Context) {
+        if self.me.as_ref().is_none_or(|m| m.id == 0) {
+            if self.me.is_none() {
+                self.lnotes.clear();
+                self.lnotes_at = None;
+            }
+            return;
+        }
+        if self.lnotes_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(300)) {
+            return;
+        }
+        self.lnotes_at = Some(Instant::now());
+        let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            for _ in 0..6 {
+                if let Ok(n) = api.my_requests() {
+                    let _ = tx.send(Msg::LyrNotes(n));
+                    c.request_repaint();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        });
+        ctx.request_repaint_after(std::time::Duration::from_secs(301));
+    }
+
+    /// The notices: lyrics requests accepted (the admin added the lyrics) or still waiting.
+    fn notices_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        // Looking at them marks them seen.
+        let newest = self.lnotes.iter().filter_map(|n| n.accepted).max().unwrap_or(0);
+        let seen = self.lnotes_seen;
+        if newest > self.lnotes_seen {
+            self.lnotes_seen = newest;
+            let _ = std::fs::write(login::token_path().with_file_name("notices.txt"), newest.to_string());
+        }
+        let mut open = None;
+        let notes = self.lnotes.clone();
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            let full = ui.available_width();
+            let (h, _) = ui.allocate_exact_size(vec2(full, 52.0), Sense::hover());
+            emoji::text(ui.painter(), pos2(h.left() + PAD, h.center().y), egui::Align2::LEFT_CENTER, tl("通知"), bold(28.0), text());
+            let (h, _) = ui.allocate_exact_size(vec2(full, 30.0), Sense::hover());
+            emoji::text(ui.painter(), pos2(h.left() + PAD, h.top()), egui::Align2::LEFT_TOP, tl("歌詞リクエストの結果がここに届きます"), FontId::proportional(13.0), faint());
+            if notes.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(PAD);
+                    ui.label(RichText::new(tl("まだ通知はありません")).color(dim()));
+                });
+            }
+            for (i, n) in notes.iter().enumerate() {
+                let (r, _) = ui.allocate_exact_size(vec2(full, 92.0), Sense::hover());
+                let card = Rect::from_min_max(pos2(r.left() + PAD, r.top() + 5.0), pos2((r.left() + PAD + 680.0).min(r.right() - PAD), r.bottom() - 5.0));
+                let p = ui.painter().clone();
+                p.rect_filled(card, CornerRadius::same(12), ink(12));
+                let fresh = n.accepted.is_some_and(|a| a > seen);
+                if fresh {
+                    p.rect_filled(Rect::from_min_size(card.min, vec2(3.0, card.height())), CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 }, accent());
+                }
+                let art = Rect::from_min_size(card.min + vec2(14.0, 14.0), vec2(54.0, 54.0));
+                let url = (!n.artwork.is_empty()).then(|| n.artwork.clone());
+                match self.art(&ctx, &url) {
+                    Some(tex) => {
+                        p.image(tex.id(), art, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        p.rect_filled(art, CornerRadius::same(6), ink(30));
+                    }
+                }
+                let x = art.right() + 14.0;
+                let (head, line, ok) = match n.accepted {
+                    Some(_) => (format!("✓ {}", tl("歌詞リクエストが受理されました！")), tlf(tl("「{}」に歌詞が登録されました"), &[&n.title]), true),
+                    None => (tl("歌詞リクエストを送信しました").to_string(), tlf(tl("「{}」— 登録されるとここでお知らせします"), &[&n.title]), false),
+                };
+                let tw = card.right() - x - 150.0;
+                let clip = p.with_clip_rect(Rect::from_min_max(pos2(x, card.top()), pos2(x + tw, card.bottom())));
+                emoji::text(&clip, pos2(x, card.top() + 16.0), egui::Align2::LEFT_TOP, head, bold(14.5), if ok { text() } else { dim() });
+                emoji::text(&clip, pos2(x, card.top() + 38.0), egui::Align2::LEFT_TOP, line, FontId::proportional(13.0), dim());
+                let when = n.accepted.unwrap_or(n.created);
+                emoji::text(&clip, pos2(x, card.top() + 58.0), egui::Align2::LEFT_TOP, ago_secs(when / 1000), FontId::proportional(12.0), faint());
+                let b = Rect::from_min_size(pos2(card.right() - 134.0, card.center().y - 16.0), vec2(120.0, 32.0));
+                if ok {
+                    let resp = ui.interact(b, ui.scope_id().with(("note", i)), Sense::click());
+                    p.rect_filled(b, CornerRadius::same(16), if resp.hovered() { lerp_col(accent(), Color32::WHITE, 0.15) } else { accent() });
+                    p.text(b.center(), egui::Align2::CENTER_CENTER, tl("再生して見る"), bold(13.0), Color32::WHITE);
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        open = Some(n.track_id);
+                    }
+                } else {
+                    p.rect_filled(b, CornerRadius::same(16), ink(18));
+                    p.text(b.center(), egui::Align2::CENTER_CENTER, tl("待機中"), bold(13.0), dim());
+                }
+            }
+            ui.add_space(24.0);
+        });
+        if let Some(id) = open {
+            let (api, tx, c) = (self.api.clone(), self.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                if let Some(t) = api.tracks_by_ids(&[id]).ok().and_then(|v| v.into_iter().next()) {
+                    let _ = tx.send(Msg::NoteTrack(t));
+                    c.request_repaint();
+                }
+            });
+        }
+    }
+
     /// The artist page's tabs, drawn like SoundCloud's: plain labels on a hairline, the
     /// chosen one in orange with an orange line under it.
     fn artist_tabs(&mut self, ui: &mut egui::Ui) -> Option<Tab> {
@@ -7366,6 +7523,7 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             self.output_menu(&ctx, out_c);
         }
         self.check_lyr_admin(&ctx);
+        self.poll_notes(&ctx);
         if std::mem::take(&mut self.likes_reshuffle) && self.likes_q {
             self.shuffle_likes(&ctx, false);
         }
@@ -7711,6 +7869,7 @@ impl eframe::App for App {
                     None => self.search_page(ui),
                 },
                 View::Queue => self.queue_page(ui),
+                View::Notices => self.notices_page(ui),
                 View::Library(lib) => self.library_page(ui, lib),
                 View::Home => self.home_page(ui),
             }
@@ -8541,6 +8700,11 @@ fn ago(iso: &str) -> String {
         Some(days * 86400 + (h * 3600.0 + mi * 60.0 + s) as i64)
     };
     let Some(then) = parse() else { return String::new() };
+    ago_secs(then)
+}
+
+/// "3日前" from a Unix time in seconds.
+fn ago_secs(then: i64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let s = (now - then).max(0);
     match s {

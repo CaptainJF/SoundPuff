@@ -14,6 +14,7 @@ pub const QUEUE: &str = include_str!("../assets/icons/list-music.svg");
 pub const MINI: &str = include_str!("../assets/icons/picture-in-picture-2.svg");
 pub const OUTPUT: &str = include_str!("../assets/icons/monitor-speaker.svg");
 pub const DOWN: &str = include_str!("../assets/icons/chevron-down.svg");
+pub const BELL: &str = include_str!("../assets/icons/bell.svg");
 pub const UP: &str = include_str!("../assets/icons/chevron-up.svg");
 
 /// Paints `svg` `size` points across, centred on `c`, in `col`.

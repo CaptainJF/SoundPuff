@@ -389,6 +389,18 @@ impl Api {
         Ok(())
     }
 
+    /// This account's own lyrics requests, newest first (for its notices).
+    pub fn my_requests(&self) -> Result<Vec<LyrNote>> {
+        let v = self.puff(reqwest::Method::GET, "/api/requests", None)?;
+        Ok(v.as_array().map(|a| a.iter().map(|r| LyrNote {
+            track_id: r["track_id"].as_u64().unwrap_or(0),
+            title: r["title"].as_str().unwrap_or("").to_string(),
+            artwork: r["artwork"].as_str().unwrap_or("").to_string(),
+            created: r["created"].as_i64().unwrap_or(0),
+            accepted: r["accepted"].as_i64(),
+        }).filter(|n| n.track_id != 0).collect()).unwrap_or_default())
+    }
+
     /// Admin: the lyrics someone sent with their request for this song.
     pub fn requested_lyrics(&self, id: u64) -> Result<String> {
         Ok(self.puff(reqwest::Method::GET, &format!("/api/requests/{id}"), None)?["lyrics"].as_str().unwrap_or("").to_string())
@@ -984,4 +996,14 @@ mod live {
             _ => panic!("not a user"),
         }
     }
+}
+
+/// One of this account's lyrics requests: `accepted` is when the admin added the lyrics (ms).
+#[derive(Clone, Debug)]
+pub struct LyrNote {
+    pub track_id: u64,
+    pub title: String,
+    pub artwork: String,
+    pub created: i64,
+    pub accepted: Option<i64>,
 }
