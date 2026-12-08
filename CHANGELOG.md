@@ -5,6 +5,23 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.19
+
+日本語
+- 歌詞のタイミング付けで、どの行の後ろにもあとから休みを入れられるようにしました。B で入れた休みは選ばれた状態になり、すぐ −0.1 / +0.1 で合わせられます
+- 歌詞のタイミング付けで、行を選んで削除できるようにしました
+- 「最初から」を押したとき、本当にやり直すか確認するようにしました
+
+English
+- Lyrics timing: a break can now be put after any line later on, and a break added with B comes out selected, so −0.1 / +0.1 move it at once
+- Lyrics timing: a selected line can be deleted
+- Lyrics timing: "Start over" now asks first
+
+한국어
+- 가사 타이밍 맞추기에서 어느 줄 뒤에든 나중에 쉼을 넣을 수 있게 했습니다. B로 넣은 쉼은 선택된 상태가 되어 바로 −0.1 / +0.1로 맞출 수 있습니다
+- 가사 타이밍 맞추기에서 줄을 선택해 지울 수 있게 했습니다
+- 「처음부터」를 누르면 정말 다시 할지 묻도록 했습니다
+
 ## v0.1.18
 
 日本語
