@@ -7235,6 +7235,8 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                 }
             }
             self.mini = true;
+            #[cfg(target_os = "macos")]
+            mac_window_buttons_hidden(true);
             ctx.send_viewport_cmd(V::MinInnerSize(size));
             ctx.send_viewport_cmd(V::InnerSize(size));
             // Bottom right of the screen, above the taskbar, unless it was put somewhere.
@@ -7255,6 +7257,8 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             ctx.send_viewport_cmd(V::WindowLevel(if self.mini_pin { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
         } else if self.mini {
             self.mini = false;
+            #[cfg(target_os = "macos")]
+            mac_window_buttons_hidden(false);
             if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
                 let _ = std::fs::write(prefs_path().with_file_name("mini_pos.txt"), format!("{},{}", r.left().round(), r.top().round()));
             }
@@ -8346,6 +8350,24 @@ fn window_chrome(ctx: &egui::Context, items_w: f32, left_notch: bool) {
             }
         }
     });
+}
+
+/// Hides (or shows again) the traffic lights of SoundPuff's window: the mini player has
+/// its own close and is too small for them.
+#[cfg(target_os = "macos")]
+fn mac_window_buttons_hidden(hidden: bool) {
+    use objc2_app_kit::{NSApplication, NSWindowButton};
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    for w in NSApplication::sharedApplication(mtm).windows().iter() {
+        if w.title().to_string() != "SoundPuff" {
+            continue;
+        }
+        for b in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            if let Some(btn) = w.standardWindowButton(b) {
+                btn.setHidden(hidden);
+            }
+        }
+    }
 }
 
 fn lerp_col(a: Color32, b: Color32, t: f32) -> Color32 {
