@@ -289,3 +289,9 @@ footer a.sns:hover { color: var(--orange); border-color: var(--orange); transfor
 
 /* The Discord card sits in the hero, between the buttons and the screenshot. */
 .hero .discord.hero-dc { margin: 26px auto 8px; max-width: 520px; }
+
+/* The lyrics site, reachable where the header's links are hidden (phones) */
+.lyr-link { display: inline-flex; align-items: center; gap: 8px; margin-top: 14px; padding: 9px 16px; border-radius: 999px;
+  border: 1px solid var(--line); background: rgba(255,255,255,.04); font-size: 14px; color: var(--text); white-space: nowrap; }
+.lyr-link:hover { border-color: rgba(255,90,31,.6); }
+.lyr-link svg { width: 17px; height: 17px; color: #ff8a4d; }
