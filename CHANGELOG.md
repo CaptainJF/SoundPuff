@@ -5,6 +5,23 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.17
+
+日本語
+- 再生画面のジャケットが、サイドパネルを閉じているときに小さくなっていた問題を直しました
+- サイドパネルを開け閉めするとき、ジャケットが一度小さくなってから大きくなる問題を直しました
+- 歌詞の登録・登録のお願いが、アカウントによってはできなかった問題を直しました
+
+English
+- Fixed the Now playing cover being too small with the side panel closed
+- Fixed the cover shrinking for a moment while the side panel opens or closes
+- Fixed adding lyrics and asking for lyrics not working for some accounts
+
+한국어
+- 사이드 패널을 닫았을 때 재생 화면의 커버가 작아지던 문제를 고쳤습니다
+- 사이드 패널을 열고 닫을 때 커버가 잠깐 작아졌다 커지던 문제를 고쳤습니다
+- 일부 계정에서 가사 등록과 가사 등록 요청이 되지 않던 문제를 고쳤습니다
+
 ## v0.1.16
 
 日本語
