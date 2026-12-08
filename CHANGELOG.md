@@ -5,6 +5,26 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.20
+
+日本語
+- 設定に「テーマ」を追加しました。Puff・Midnight Neon・Sakura・Forest・Vinyl・Glass・Paper・Ocean の 8 種類から選ぶと、色・背景・光り方・歌詞の見え方がまとめて変わります
+- 再生キューと再生画面のキューで、曲をドラッグして好きな順番に並べ替えられるようにしました
+- 歌詞が無い曲で、自分で歌詞とタイミングを付けて申請できるようにしました。確認されて登録されたり、却下されたりすると通知でお知らせします
+- Mac で、窓の左上に Mac のボタン（閉じる・しまう・広げる）が出て、影や角の丸みもふつうの窓と同じになるようにしました
+
+English
+- Added Themes to settings: pick Puff, Midnight Neon, Sakura, Forest, Vinyl, Glass, Paper or Ocean, and the colours, backdrop, glow and lyrics look change together
+- Songs in the queue, and in now playing's queue, can be dragged into any order
+- Songs without lyrics: you can now write and time them yourself and send them in; Notifications tells you when they're added or turned down
+- Mac: the window has the usual Mac buttons at its top left, and its own shadow and round corners
+
+한국어
+- 설정에 「테마」를 추가했습니다. Puff・Midnight Neon・Sakura・Forest・Vinyl・Glass・Paper・Ocean 8가지 중에서 고르면 색・배경・빛나는 효과・가사 보이는 방식이 한꺼번에 바뀝니다
+- 재생 대기열과 재생 화면의 대기열에서 곡을 드래그해 원하는 순서로 바꿀 수 있게 했습니다
+- 가사가 없는 곡에 직접 가사와 타이밍을 붙여 신청할 수 있게 했습니다. 확인되어 등록되거나 거절되면 알림으로 알려 줍니다
+- Mac에서 창 왼쪽 위에 Mac 버튼(닫기・최소화・확대)이 나오고, 그림자와 둥근 모서리도 보통 창과 같아지도록 했습니다
+
 ## v0.1.19
 
 日本語
