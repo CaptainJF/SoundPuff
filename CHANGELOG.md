@@ -5,6 +5,17 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.18
+
+日本語
+- 左のバーに「通知」を追加しました。歌詞の登録をお願いした曲に歌詞が登録されると「歌詞リクエストが受理されました！」とお知らせし、そこから曲を再生して歌詞を見られます
+
+English
+- Added Notifications to the sidebar: when lyrics you asked for are added, it tells you, and you can play the song with its lyrics from there
+
+한국어
+- 왼쪽 바에 「알림」을 추가했습니다. 가사 등록을 요청한 곡에 가사가 등록되면 알려 주고, 거기서 곡을 재생해 가사를 볼 수 있습니다
+
 ## v0.1.17
 
 日本語

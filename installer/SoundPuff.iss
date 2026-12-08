@@ -4,7 +4,7 @@
 
 #define AppName "SoundPuff"
 #ifndef AppVersion
-  #define AppVersion "0.1.17"
+  #define AppVersion "0.1.18"
 #endif
 #define AppExe "SoundPuff.exe"
 
