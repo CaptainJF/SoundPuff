@@ -86,7 +86,7 @@ pub fn fonts(ctx: &egui::Context) {
     let cjk = ["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansJP-Regular.otf", "/system/fonts/DroidSansFallback.ttf", "/system/fonts/NotoSansKR-Regular.otf"];
     for path in first {
         if let Some(b) = map(path) {
-            fonts.font_data.insert(path.into(), Arc::new(egui::FontData::from_static(b)));
+            fonts.font_data.insert(path.into(), Arc::new(sf(egui::FontData::from_static(b), 400.0)));
             order.push(path.into());
         }
     }
@@ -94,7 +94,14 @@ pub fn fonts(ctx: &egui::Context) {
     let mut cjk_name = None;
     for path in cjk {
         if let Some(b) = map(path) {
-            fonts.font_data.insert(path.into(), Arc::new(egui::FontData::from_static(b)));
+            let mut d = egui::FontData::from_static(b);
+            // iOS: the collection opens on W1, a hairline; the system's own Japanese is W3.
+            #[cfg(target_os = "ios")]
+            if path.contains("Hiragino") {
+                d.index = HIRAGINO_W3;
+                d = d.tweak(hiragino_shift());
+            }
+            fonts.font_data.insert(path.into(), Arc::new(d));
             order.push(path.into());
             cjk_name = Some(path.to_string());
             break;
@@ -131,18 +138,44 @@ pub fn fonts(ctx: &egui::Context) {
         fonts.font_data.insert("bold".into(), Arc::new(egui::FontData::from_static(b)));
         bold_fam.push("bold".to_string());
     }
-    // iOS: Hiragino's second face is its bold (W6), Japanese included.
+    // iOS, as its own bold text: SF at weight 700 for Latin, then Hiragino W6 for Japanese.
     #[cfg(target_os = "ios")]
-    if let Some(b) = map("/System/Library/Fonts/Core/HiraginoKakuGothic.ttc") {
-        let mut d = egui::FontData::from_static(b);
-        d.index = 1;
-        fonts.font_data.insert("bold".into(), Arc::new(d));
-        bold_fam.push("bold".to_string());
+    {
+        if let Some(b) = map("/System/Library/Fonts/Core/SFUI.ttf") {
+            fonts.font_data.insert("bold".into(), Arc::new(sf(egui::FontData::from_static(b), 700.0)));
+            bold_fam.push("bold".to_string());
+        }
+        if let Some(b) = map("/System/Library/Fonts/Core/HiraginoKakuGothic.ttc") {
+            let mut d = egui::FontData::from_static(b);
+            d.index = HIRAGINO_W6;
+            d = d.tweak(hiragino_shift());
+            fonts.font_data.insert("bold-cjk".into(), Arc::new(d));
+            bold_fam.push("bold-cjk".to_string());
+        }
     }
     let _ = cjk_name;
     bold_fam.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_fam);
     ctx.set_fonts(fonts);
+}
+
+/// Faces in iOS's HiraginoKakuGothic.ttc: "Hiragino Sans W3" and "W6" (face 0 is W1).
+#[cfg(target_os = "ios")]
+const HIRAGINO_W3: u32 = 4;
+#[cfg(target_os = "ios")]
+const HIRAGINO_W6: u32 = 15;
+/// Hiragino sits high next to SF; this lowers it onto the same baseline, as Core Text does.
+#[cfg(target_os = "ios")]
+fn hiragino_shift() -> egui::FontTweak {
+    egui::FontTweak { y_offset_factor: 0.15, ..Default::default() }
+}
+
+/// SF (a variable font) at `weight`, in its cut for text sizes: left alone it opens on the
+/// display cut (opsz 28), drawn for big titles, which sets small text too tight and thin.
+/// Other fonts have no such axes and ignore this.
+fn sf(d: egui::FontData, weight: f32) -> egui::FontData {
+    let tweak = egui::FontTweak { coords: egui::epaint::text::VariationCoords::new([("wght", weight), ("opsz", 17.0)]), ..Default::default() };
+    d.tweak(tweak)
 }
 
 /// The bold face at `size` (see `fonts`).

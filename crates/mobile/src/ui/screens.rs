@@ -26,7 +26,7 @@ pub fn page(app: &mut App, ui: &mut Ui) {
 /// A page's title, with an optional button on the right; true when it was tapped.
 fn header(ui: &mut Ui, title: &str, button: Option<&'static str>) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-    ui.painter().text(pos2(r.left() + PAD, r.center().y), Align2::LEFT_CENTER, title, FontId::proportional(24.0), text());
+    ui.painter().text(pos2(r.left() + PAD, r.center().y), Align2::LEFT_CENTER, title, bold(26.0), text());
     let Some(b) = button else { return false };
     let hit = Rect::from_center_size(pos2(r.right() - 32.0, r.center().y), vec2(TOUCH, TOUCH));
     soundpuff_core::icons::paint(ui.painter(), b, hit.center(), 24.0, dim());
@@ -83,7 +83,7 @@ fn home(app: &mut App, ui: &mut Ui) {
     if app.signed_in() && app.likes.idle() && app.me.ready().is_some() {
         app.load_library(&ctx);
     }
-    egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
+    vscroll(ui.ctx()).id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
         if app.signed_in() {
             likes_banner(app, ui);
             recent_grid(app, ui);
@@ -96,7 +96,7 @@ fn home(app: &mut App, ui: &mut Ui) {
             ui.add_space(S_L);
             section_title(ui, &s.title);
             ui.add_space(S_M);
-            egui::ScrollArea::horizontal().id_salt(("shelf", k)).show(ui, |ui| {
+            hrow(ui, ("shelf", k), |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(PAD);
                     for c in &s.items {
@@ -259,7 +259,7 @@ fn feed(app: &mut App, ui: &mut Ui) {
     }
     let Some(items) = app.feed.ready().cloned() else { return };
     let tracks: Vec<Track> = items.iter().map(|f| f.track.clone()).collect();
-    egui::ScrollArea::vertical().id_salt("feed").auto_shrink([false, false]).show(ui, |ui| {
+    vscroll(ui.ctx()).id_salt("feed").auto_shrink([false, false]).show(ui, |ui| {
         for (k, f) in items.iter().enumerate() {
             if feed_card(app, ui, f, k) {
                 app.play_list(&ctx, tracks.clone(), k);
@@ -450,7 +450,7 @@ fn profile(app: &mut App, ui: &mut Ui, i: usize) {
     let lists: Option<Vec<Playlist>> = p.playlists.ready().cloned();
     let people: Option<Vec<Card>> = p.people.ready().cloned();
     let (t_status, l_status, p_status) = (load_kind(&p.tracks), load_kind(&p.playlists), load_kind(&p.people));
-    egui::ScrollArea::vertical().id_salt(("profile", i)).auto_shrink([false, false]).show(ui, |ui| {
+    vscroll(ui.ctx()).id_salt(("profile", i)).auto_shrink([false, false]).show(ui, |ui| {
         let full = ui.available_width();
         // As the desktop app: their header picture behind the photo, name and counts. It
         // loads large (see art::max_side), so it stays sharp.
@@ -554,7 +554,7 @@ fn profile(app: &mut App, ui: &mut Ui, i: usize) {
         }
         // SoundCloud's tabs, as chips.
         let tabs = [(Tab::Top, tl("人気")), (Tab::Tracks, tl("トラック")), (Tab::Reposts, tl("リポスト")), (Tab::Playlists, tl("プレイリスト")), (Tab::Followers, tl("フォロワー")), (Tab::Following, tl("フォロー中")), (Tab::About, tl("概要"))];
-        egui::ScrollArea::horizontal().id_salt(("ptabs", i)).show(ui, |ui| {
+        hrow(ui, ("ptabs", i), |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(PAD);
                 for (tb, name) in tabs {
@@ -687,7 +687,7 @@ pub fn job_line(ui: &Ui, parts: &[(&str, FontId, egui::Color32)], w: f32, rows: 
         at += plain.chars().count();
         job.append(&plain, 0.0, egui::TextFormat::simple(font.clone(), *col));
     }
-    job.wrap = egui::text::TextWrapping { max_width: w, max_rows: rows, break_anywhere: true, overflow_character: Some('…') };
+    job.wrap = egui::text::TextWrapping { max_width: w, max_rows: rows, break_anywhere: false, overflow_character: Some('…') };
     Line { galley: ui.painter().layout_job(job), spots }
 }
 
@@ -748,7 +748,7 @@ pub fn one_line(ui: &Ui, s: &str, size: f32, col: egui::Color32, w: f32) -> Line
 fn tracks(app: &mut App, ui: &mut Ui, list: &[Track], salt: &str) {
     let ctx = ui.ctx().clone();
     let playing = app.snap().track.map(|t| t.id);
-    egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show_rows(ui, ROW_H, list.len(), |ui, range| {
+    vscroll(ui.ctx()).id_salt(salt).auto_shrink([false, false]).show_rows(ui, ROW_H, list.len(), |ui, range| {
         for i in range {
             if track_row(app, ui, &list[i], playing == Some(list[i].id)) {
                 app.play_list(&ctx, list.to_vec(), i);
@@ -814,7 +814,7 @@ fn search(app: &mut App, ui: &mut Ui) {
         return;
     }
     let playing = app.snap().track.map(|t| t.id);
-    egui::ScrollArea::vertical().id_salt(("search", app.search_tab)).auto_shrink([false, false]).show(ui, |ui| {
+    vscroll(ui.ctx()).id_salt(("search", app.search_tab)).auto_shrink([false, false]).show(ui, |ui| {
         match app.search_tab {
             0 => search_all(app, ui, &res, playing),
             1 => {
@@ -926,7 +926,7 @@ fn search_all(app: &mut App, ui: &mut Ui, res: &soundpuff_core::api::SearchAll, 
 /// Cards in a sideways-scrolling row; a tap opens the card (a person's page, or a list).
 fn shelf_row(app: &mut App, ui: &mut Ui, cards: &[Card], id: &str) {
     let ctx = ui.ctx().clone();
-    egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
+    hrow(ui, id, |ui| {
         ui.horizontal(|ui| {
             ui.add_space(PAD);
             for c in cards {
@@ -965,7 +965,7 @@ fn library(app: &mut App, ui: &mut Ui) {
     }
     // Likes, Playlists, Following, History.
     let tabs = [tl("いいね"), tl("プレイリスト"), tl("フォロー中"), tl("履歴")];
-    egui::ScrollArea::horizontal().id_salt("libtabs").show(ui, |ui| {
+    hrow(ui, "libtabs", |ui| {
         ui.horizontal(|ui| {
             ui.add_space(PAD);
             for (k, name) in tabs.iter().enumerate() {
@@ -995,7 +995,7 @@ fn library(app: &mut App, ui: &mut Ui) {
                 app.load_library(&ctx);
             }
             if let Some(l) = app.playlists.ready().cloned() {
-                egui::ScrollArea::vertical().id_salt("pls").auto_shrink([false, false]).show(ui, |ui| {
+                vscroll(ui.ctx()).id_salt("pls").auto_shrink([false, false]).show(ui, |ui| {
                     for p in &l {
                         let sub = format!("{} {}", p.count, tl("曲"));
                         if row(app, ui, &p.title, &sub, p.artwork.as_deref(), false) {
@@ -1010,7 +1010,7 @@ fn library(app: &mut App, ui: &mut Ui) {
                 app.load_library(&ctx);
             }
             if let Some(l) = app.following.ready().cloned() {
-                egui::ScrollArea::vertical().id_salt("fol").auto_shrink([false, false]).show(ui, |ui| {
+                vscroll(ui.ctx()).id_salt("fol").auto_shrink([false, false]).show(ui, |ui| {
                     for c in &l {
                         if row(app, ui, &c.title, &c.sub, c.artwork.as_deref(), true) {
                             app.open_list(&ctx, c.title.clone(), c.target.clone());
@@ -1079,7 +1079,7 @@ fn list(app: &mut App, ui: &mut Ui, i: usize) {
 
 fn settings(app: &mut App, ui: &mut Ui) {
     back_header(app, ui, tl("設定"));
-    egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
+    vscroll(ui.ctx()).id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(8.0);
         section(ui, tl("テーマ"));
         let cur = themes::index();
@@ -1149,4 +1149,83 @@ fn section(ui: &mut Ui, title: &str) {
         ui.label(RichText::new(title).size(13.0).color(faint()).strong());
     });
     ui.add_space(4.0);
+}
+
+/// A page that scrolls up and down. It owns every drag that starts on it (rows included), and
+/// lets go of one the first few points show to be sideways, so the row under it can take it.
+fn vscroll(ctx: &egui::Context) -> egui::ScrollArea {
+    use egui::scroll_area::{DragScroll, ScrollSource};
+    let area = egui::ScrollArea::vertical();
+    if drag_axis(ctx) == Some(false) { area.scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }) } else { area }
+}
+
+/// A row that scrolls sideways, as on iOS and Android: a drag picks its direction in its first
+/// few points; one that starts mostly up or down scrolls the page, a sideways one moves the row
+/// (and carries on a little after the finger lifts).
+fn hrow<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+    use egui::scroll_area::{DragScroll, ScrollSource};
+    let ctx = ui.ctx().clone();
+    #[allow(deprecated)]
+    let key = ui.id().with(("hrow", &id));
+    let (mut off, mut vel, mut vvel): (f32, f32, f32) = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+    let out = egui::ScrollArea::horizontal().id_salt(id).scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }).horizontal_scroll_offset(off).show(ui, add);
+    let max = (out.content_size.x - out.inner_rect.width()).max(0.0);
+    let (down, origin, delta, dt) = ctx.input(|i| (i.pointer.any_down(), i.pointer.press_origin(), i.pointer.delta(), i.stable_dt.clamp(0.001, 0.05)));
+    // The row's own band: `inner_rect` runs on to the bottom of the page.
+    let band = Rect::from_min_size(out.inner_rect.min, vec2(out.inner_rect.width(), out.content_size.y.min(out.inner_rect.height())));
+    let mine = origin.is_some_and(|p| band.contains(p));
+    let axis = drag_axis(&ctx);
+    if down && mine && axis == Some(false) {
+        off -= delta.x;
+        vel = 0.6 * vel + 0.4 * (-delta.x / dt);
+    } else if down && mine {
+        vel = 0.0;
+    } else if vel.abs() > 20.0 {
+        off += vel * dt;
+        vel *= (-dt * 4.0).exp();
+        ctx.request_repaint();
+    } else {
+        vel = 0.0;
+    }
+    if off <= 0.0 || off >= max {
+        vel = 0.0;
+    }
+    off = off.clamp(0.0, max);
+    // A drag that starts on a card goes to nobody in egui (the card only takes taps), so an
+    // up-or-down one is handed to the page here, with the same glide after the finger lifts.
+    if down && mine && axis == Some(true) && ctx.dragged_id().is_none() {
+        ui.scroll_with_delta(vec2(0.0, delta.y));
+        vvel = 0.6 * vvel + 0.4 * (delta.y / dt);
+    } else if down {
+        vvel = 0.0;
+    } else if vvel.abs() > 20.0 {
+        ui.scroll_with_delta(vec2(0.0, vvel * dt));
+        vvel *= (-dt * 4.0).exp();
+        ctx.request_repaint();
+    } else {
+        vvel = 0.0;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, (off, vel, vvel)));
+    out
+}
+
+/// Which way the drag going on started: Some(true) up or down, Some(false) sideways, None
+/// before it has moved a few points. Kept until the finger lifts.
+pub fn drag_axis(ctx: &egui::Context) -> Option<bool> {
+    #[allow(deprecated)]
+    let id = egui::Id::new("drag-axis");
+    let (down, origin, at) = ctx.input(|i| (i.pointer.any_down(), i.pointer.press_origin(), i.pointer.latest_pos()));
+    let mut lock: Option<bool> = ctx.data(|d| d.get_temp(id)).flatten();
+    if !down {
+        lock = None;
+    } else if lock.is_none() {
+        if let (Some(o), Some(p)) = (origin, at) {
+            let d = p - o;
+            if d.length() > 6.0 {
+                lock = Some(d.y.abs() > d.x.abs());
+            }
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, lock));
+    lock
 }
