@@ -6,6 +6,7 @@
 
 mod api;
 mod themes;
+mod backdrop;
 mod i18n;
 mod update;
 mod media;
@@ -219,6 +220,8 @@ fn menu_fill() -> Color32 {
 }
 
 enum Msg {
+    /// A genre's trending songs, for the home page's Trending by genre.
+    GenreTracks(String, Vec<Track>),
     /// Lyrics timed automatically (or why not).
     LyrAuto { id: u64, got: Result<Vec<f64>, String> },
     /// Whether this account is SoundPuff's lyrics admin.
@@ -510,6 +513,10 @@ struct App {
     /// The background's artwork now, the one fading out, and when the fade began.
     bg_shown: Option<TextureHandle>,
     bg_prev: Option<TextureHandle>,
+    /// The blurred covers' pixels, for the flowing backdrop's shader.
+    blur_px: HashMap<egui::TextureId, std::sync::Arc<egui::ColorImage>>,
+    /// How bright each blurred cover is on average (0..1), so bright ones can be darkened.
+    blur_luma: HashMap<egui::TextureId, f32>,
     bg_fade: f64,
     menu_opened: f64,
     liked: std::collections::HashSet<u64>,
@@ -608,6 +615,10 @@ struct App {
     home: Vec<Shelf>,
     home_loading: bool,
     home_car: HashMap<String, (f32, f32, Option<f32>)>,
+    /// Trending by genre: the genre picked, the songs of each one fetched, the one coming.
+    genre_sel: usize,
+    genre_tracks: HashMap<String, Vec<Track>>,
+    genre_loading: Option<String>,
     /// A home playlist opened, and its tracks.
     home_open: Option<Card>,
     home_tracks: Vec<Track>,
@@ -743,6 +754,8 @@ impl App {
             downloads: Vec::new(),
             bg_shown: None,
             bg_prev: None,
+            blur_px: HashMap::new(),
+            blur_luma: HashMap::new(),
             bg_fade: 0.0,
             menu_opened: 0.0,
             liked: Default::default(),
@@ -809,6 +822,9 @@ impl App {
             home: Vec::new(),
             home_loading: false,
             home_car: HashMap::new(),
+            genre_sel: 0,
+            genre_tracks: HashMap::new(),
+            genre_loading: None,
             home_open: None,
             home_tracks: Vec::new(),
             bg: { let mut b = background::Background::load(); b.open = std::env::var("SC_BGOPEN").is_ok(); b },
@@ -1047,6 +1063,30 @@ impl App {
         let Some(tex) = self.bg_shown.clone() else { return };
         let fade = (((now - self.bg_fade) / 1.2) as f32).clamp(0.0, 1.0);
         let fade = fade * fade * (3.0 - 2.0 * fade);
+        // Bright covers get darker, so white text over them stays readable.
+        let luma = |t: &TextureHandle| self.blur_luma.get(&t.id()).copied().unwrap_or(0.0);
+        let art_luma = match &self.bg_prev {
+            Some(prev) => luma(prev) + (luma(&tex) - luma(prev)) * fade,
+            None => luma(&tex),
+        };
+        let keep = (1.0 - shade as f32 / 255.0) * readable_dim(art_luma * (1.0 - shade as f32 / 255.0));
+        let shade = (255.0 * (1.0 - keep)).round().clamp(0.0, 255.0) as u8;
+        // Flow: the cover's colours swirl, drawn on the GPU.
+        if themes::current().flow && !backdrop::failed() {
+            if let Some(cur) = self.blur_px.get(&tex.id()) {
+                let prev = self.bg_prev.as_ref().and_then(|t| self.blur_px.get(&t.id())).cloned();
+                backdrop::paint(p, screen, backdrop::Frame {
+                    cur: cur.clone(),
+                    prev,
+                    blend: fade,
+                    time: now as f32,
+                    zoom: 1.0 + self.pulse * 0.12,
+                    dim: 1.0 - shade as f32 / 255.0,
+                });
+                p.ctx().request_repaint();
+                return;
+            }
+        }
         let t = now as f32;
         // Big enough that the turned, drifting square always covers the corners: its
         // inscribed circle has to reach past the window's half-diagonal plus the drift.
@@ -1073,6 +1113,21 @@ impl App {
         p.rect_filled(screen, 0, crate::shade(shade));
     }
 
+}
+
+/// How much to keep of a backdrop that would show `shown` bright (0..1) under white text:
+/// all of it up to a knee, then eased so it never passes a ceiling. Dark covers are untouched.
+fn readable_dim(shown: f32) -> f32 {
+    const KNEE: f32 = 0.2;
+    const CEIL: f32 = 0.3;
+    if !shown.is_finite() || shown <= KNEE {
+        return 1.0;
+    }
+    let room = CEIL - KNEE;
+    (KNEE + room * (1.0 - (-(shown - KNEE) / room).exp())) / shown
+}
+
+impl App {
     /// Now playing's sheet: its own backdrop (moving with it), so the page under it doesn't show.
     fn paint_np_backdrop(&mut self, ui: &egui::Ui, sheet: Rect) {
         let ctx = ui.ctx().clone();
@@ -1450,8 +1505,21 @@ impl App {
                         self.lib_next = page.next;
                     }
                 }
-                Msg::Home(rows) => {
+                Msg::GenreTracks(key, tracks) => {
+                    if self.genre_loading.as_deref() == Some(key.as_str()) {
+                        self.genre_loading = None;
+                    }
+                    self.genre_tracks.insert(key, tracks);
+                }
+                Msg::Home(mut rows) => {
                     self.home_loading = false;
+                    // Trending by genre goes just above Play it back (soundcloud.com has it near the end).
+                    if let (Some(g), Some(at)) = (rows.iter().position(|r| r.urn.contains("trending-by-genre")), rows.iter().position(|r| r.title == "Play it back")) {
+                        if g > at {
+                            let row = rows.remove(g);
+                            rows.insert(at, row);
+                        }
+                    }
                     self.home = rows;
                     // Dev hook: SC_HOME_OPEN=row,item opens one.
                     if let Some(v) = std::env::var("SC_HOME_OPEN").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)))) {
@@ -1614,7 +1682,14 @@ impl App {
                     self.accents.insert(url, colors);
                 }
                 Msg::Art { url, image } => {
+                    let px = url.starts_with("Blur:").then(|| std::sync::Arc::new(image.clone()));
                     let tex = ctx.load_texture(&url, image, egui::TextureOptions::LINEAR);
+                    if let Some(px) = px {
+                        let n = px.pixels.len().max(1) as f32;
+                        let luma = px.pixels.iter().map(|c| 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32).sum::<f32>() / n / 255.0;
+                        self.blur_luma.insert(tex.id(), luma);
+                        self.blur_px.insert(tex.id(), px);
+                    }
                     self.art.insert(url, Some(tex));
                 }
                 Msg::Loaded { index, song, epoch } if epoch == self.epoch => {
@@ -2549,6 +2624,11 @@ impl App {
             }
             for (k, row) in rows.iter().enumerate() {
                 ui.add_space(6.0);
+                if row.urn.contains("trending-by-genre") {
+                    self.genre_shelf(ui, row);
+                    ui.add_space(14.0);
+                    continue;
+                }
                 if let (Some(i), _) = self.card_row(ui, &format!("home{k}"), &home_title(&row.title), &row.desc, &row.items, false) {
                     open = row.items.get(i).cloned();
                 }
@@ -2558,6 +2638,174 @@ impl App {
         });
         if let Some(c) = open {
             self.open_card(&ctx, c);
+        }
+    }
+
+    /// Trending by genre, as soundcloud.com's home: the genres as chips, and the picked
+    /// one's songs in columns of three rows, paged sideways with ‹ ›.
+    fn genre_shelf(&mut self, ui: &mut egui::Ui, row: &api::Shelf) {
+        let ctx = ui.ctx().clone();
+        let genres = &row.items;
+        if genres.is_empty() {
+            return;
+        }
+        let sel = self.genre_sel.min(genres.len() - 1);
+        let key = genres[sel].title.clone();
+        if !self.genre_tracks.contains_key(&key) && self.genre_loading.as_deref() != Some(key.as_str()) {
+            self.genre_loading = Some(key.clone());
+            let (api, tx, c, target, k) = (self.api.clone(), self.tx.clone(), ctx.clone(), genres[sel].target.clone(), key.clone());
+            std::thread::spawn(move || {
+                let v = api.card_tracks(&target).unwrap_or_default();
+                let _ = tx.send(Msg::GenreTracks(k, v));
+                c.request_repaint();
+            });
+        }
+        let tracks = self.genre_tracks.get(&key).cloned().unwrap_or_default();
+        let full = ui.available_width();
+        // Heading, with ‹ › for the pages at the right.
+        let (head, _) = ui.allocate_exact_size(vec2(full, 44.0), Sense::hover());
+        let p = ui.painter().clone();
+        let ty = head.top() + 22.0;
+        Self::heading(&p, pos2(head.left() + PAD, ty), &home_title(&row.title));
+        let inner = full - 2.0 * PAD;
+        let cols = ((inner + 24.0) / (300.0 + 24.0)).floor().max(1.0) as usize;
+        let col_w = (inner - 24.0 * (cols as f32 - 1.0)) / cols as f32;
+        let per_page = cols * 3;
+        let pages = tracks.len().div_ceil(per_page).max(1);
+        let page_id = egui::Id::new(("genre-page", key.as_str()));
+        let mut page = ctx.data(|d| d.get_temp::<usize>(page_id)).unwrap_or(0).min(pages - 1);
+        let mut right = head.right() - PAD;
+        for (j, dir) in [(1usize, 1isize), (0, -1)] {
+            let c = pos2(right - 12.0, ty);
+            let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(30.0)), ui.scope_id().with(("genre-car", j)), Sense::click());
+            let enabled = if dir < 0 { page > 0 } else { page + 1 < pages };
+            if enabled && resp.hovered() {
+                p.circle_filled(c, 15.0, ink(16));
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            chevron(&p, c, vec2(dir as f32, 0.0), 5.0, if enabled { text() } else { ink(50) });
+            if enabled && resp.clicked() {
+                page = (page as isize + dir) as usize;
+            }
+            right -= 34.0;
+        }
+        ctx.data_mut(|d| d.insert_temp(page_id, page));
+        // The genres, one line, wrapping if they don't fit.
+        let font = bold(12.0);
+        let mut x = head.left() + PAD;
+        let (chips, _) = ui.allocate_exact_size(vec2(full, 40.0), Sense::hover());
+        let mut y = chips.top() + 4.0;
+        let mut extra = 0.0;
+        for (i, g) in genres.iter().enumerate() {
+            let label = g.title.to_uppercase();
+            let w = p.layout_no_wrap(label.clone(), font.clone(), text()).size().x + 28.0;
+            if x + w > chips.right() - PAD && x > chips.left() + PAD {
+                x = chips.left() + PAD;
+                y += 38.0;
+                extra += 38.0;
+            }
+            let r = Rect::from_min_size(pos2(x, y), vec2(w, 30.0));
+            let resp = ui.interact(r, ui.scope_id().with(("genre-chip", i)), Sense::click());
+            let on = i == sel;
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            p.rect_filled(r, 15, if on { accent_a(28) } else if resp.hovered() { ink(16) } else { Color32::TRANSPARENT });
+            p.rect_stroke(r, 15, Stroke::new(1.0, if on { accent() } else { ink(70) }), egui::StrokeKind::Inside);
+            p.text(r.center(), egui::Align2::CENTER_CENTER, label, font.clone(), if on { accent() } else { text() });
+            if resp.clicked() && !on {
+                self.genre_sel = i;
+            }
+            x += w + 8.0;
+        }
+        if extra > 0.0 {
+            ui.allocate_exact_size(vec2(full, extra), Sense::hover());
+        }
+        ui.add_space(6.0);
+        let row_h = 58.0;
+        let (grid, _) = ui.allocate_exact_size(vec2(full, row_h * 3.0), Sense::hover());
+        if tracks.is_empty() {
+            if self.genre_loading.is_some() {
+                spinner(&p, grid.center(), ui.input(|i| i.time) as f32);
+                ctx.request_repaint();
+            }
+            return;
+        }
+        let mut play = None;
+        for (n, t) in tracks.iter().enumerate().skip(page * per_page).take(per_page) {
+            let k = n - page * per_page;
+            let (c, r) = (k / 3, k % 3);
+            let cell = Rect::from_min_size(pos2(grid.left() + PAD + c as f32 * (col_w + 24.0), grid.top() + r as f32 * row_h), vec2(col_w, row_h - 4.0));
+            let resp = ui.interact(cell, ui.scope_id().with(("genre-song", n)), Sense::click());
+            if resp.hovered() {
+                p.rect_filled(cell.expand2(vec2(6.0, 0.0)), 8, ink(12));
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let art = Rect::from_min_size(pos2(cell.left(), cell.center().y - 22.0), vec2(44.0, 44.0));
+            let tex = self.art(&ctx, &t.artwork);
+            draw_art_rounded(&p, art, tex.as_ref(), 4);
+            let playing = self.current.and_then(|i| self.queue.get(i)).is_some_and(|q| q.id == t.id);
+            if playing {
+                p.rect_filled(art, 4, Color32::from_black_alpha(140));
+                eq_bars(&p, Rect::from_center_size(art.center(), vec2(14.0, 14.0)), ui.input(|i| i.time), !self.paused && self.song.is_some());
+            } else if resp.hovered() {
+                p.rect_filled(art, 4, Color32::from_black_alpha(120));
+                play_triangle(&p, art.center(), 7.0, Color32::WHITE);
+            }
+            let tx = art.right() + 12.0;
+            let tw = (cell.right() - 70.0 - tx).max(40.0);
+            emoji::text(&p, pos2(tx, cell.center().y - 9.0), egui::Align2::LEFT_CENTER, elide(&t.title, tw, 14.0), bold(14.0), if playing { accent() } else { text() });
+            let cy = cell.center().y;
+            // The artist's name goes to their page.
+            if t.uploader.id != 0 {
+                let aw = emoji::width(&p, &elide(&t.artist, tw, 12.5), FontId::proportional(12.5)).min(tw);
+                let ar = Rect::from_min_size(pos2(tx, cy + 2.0), vec2(aw, 16.0));
+                let ah = ui.interact(ar, ui.scope_id().with(("genre-artist", n)), Sense::click());
+                if ah.hovered() {
+                    p.line_segment([pos2(ar.left(), ar.bottom() - 1.0), pos2(ar.right(), ar.bottom() - 1.0)], Stroke::new(1.0, dim()));
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if ah.clicked() {
+                    self.np_open = false;
+                    self.open_artist(&ctx, t.uploader.clone());
+                }
+            }
+            // ⋯ and ♥ at the right, as the song rows elsewhere: ♥ always on a liked song,
+            // both on hover.
+            let menu_here = self.menu.as_ref().is_some_and(|(m, _)| m.id == t.id);
+            self.dots_button(ui, pos2(cell.right() - 14.0, cy), t, ("genre", n, t.id), resp.hovered() || menu_here);
+            if self.me.is_some() {
+                self.load_marks(&ctx);
+                let hc = pos2(cell.right() - 46.0, cy);
+                let hr = ui.interact(Rect::from_center_size(hc, Vec2::splat(28.0)), ui.scope_id().with(("genre-like", n)), Sense::click());
+                let liked = self.liked.contains(&t.id);
+                if liked || resp.hovered() || hr.hovered() {
+                    if hr.hovered() {
+                        p.circle_filled(hc, 14.0, ink(20));
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    glyph_icon(&p, hc, if liked { "♥" } else { "♡" }, if liked { accent() } else if hr.hovered() { text() } else { dim() });
+                }
+                if hr.clicked() {
+                    self.open_on_site(&t.permalink, if liked { tl("いいねの取り消し") } else { tl("いいね") });
+                }
+            }
+            let sub = if t.plays > 0 { format!("{} • {}", t.artist, tlf(tl("{} 回再生"), &[&fmt_count(t.plays)])) } else { t.artist.clone() };
+            emoji::text(&p, pos2(tx, cell.center().y + 10.0), egui::Align2::LEFT_CENTER, elide(&sub, tw, 12.5), FontId::proportional(12.5), dim());
+            if resp.clicked() {
+                play = Some(n);
+            }
+        }
+        if let Some(i) = play {
+            self.set_queue(tracks);
+            if self.shuffle {
+                let picked = self.queue.remove(i);
+                shuffle_vec(&mut self.queue);
+                self.queue.insert(0, picked);
+                self.play(&ctx, 0);
+            } else {
+                self.play(&ctx, i);
+            }
         }
     }
 
@@ -5035,9 +5283,11 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             }
             if self.next.is_some() {
                 ui.add_space(10.0);
-                ui.vertical_centered(|ui| {
-                    more = pill_button(ui, if self.searching { tl("読み込み中…") } else { tl("もっと見る") }, false).clicked() && !self.searching;
-                });
+                // The next page comes on its own as the list's end scrolls into view.
+                more = !self.searching && ui.clip_rect().bottom() > ui.cursor().top() - 300.0;
+                if self.searching {
+                    ui.vertical_centered(|ui| ui.label(RichText::new(tl("読み込み中…")).size(13.0).color(dim())));
+                }
             }
             ui.add_space(24.0);
         });
@@ -5363,9 +5613,11 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             }
             if !hide && self.next.is_some() && !tracks.is_empty() {
                 ui.add_space(10.0);
-                ui.vertical_centered(|ui| {
-                    more = pill_button(ui, if self.searching { tl("読み込み中…") } else { tl("もっと見る") }, false).clicked() && !self.searching;
-                });
+                // The next page comes on its own as the list's end scrolls into view.
+                more = !self.searching && ui.clip_rect().bottom() > ui.cursor().top() - 300.0;
+                if self.searching {
+                    ui.vertical_centered(|ui| ui.label(RichText::new(tl("読み込み中…")).size(13.0).color(dim())));
+                }
             }
             ui.add_space(24.0);
         });
@@ -7424,11 +7676,12 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
             }
             if let Some(n) = &next {
                 ui.add_space(12.0);
-                ui.vertical_centered(|ui| {
-                    if pill_button(ui, if self.comments_loading { tl("読み込み中…") } else { tl("もっと見る") }, false).clicked() && !self.comments_loading {
-                        more = Some(n.clone());
-                    }
-                });
+                if !self.comments_loading && ui.clip_rect().bottom() > ui.cursor().top() - 300.0 {
+                    more = Some(n.clone());
+                }
+                if self.comments_loading {
+                    ui.vertical_centered(|ui| ui.label(RichText::new(tl("読み込み中…")).size(13.0).color(dim())));
+                }
             }
             ui.add_space(20.0);
         });

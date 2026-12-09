@@ -45,11 +45,13 @@ pub struct Theme {
     /// The sung lyric line: size (1 = as is), and its glow in the accent's colour.
     pub lyr_scale: f32,
     pub lyr_accent_glow: bool,
+    /// The cover backdrop flows (GPU shader) instead of drifting.
+    pub flow: bool,
 }
 
 pub const PUFF: usize = 0;
 
-pub const ALL: [Theme; 8] = [
+pub const ALL: [Theme; 9] = [
     Theme {
         key: "puff",
         name: "Puff",
@@ -71,6 +73,7 @@ pub const ALL: [Theme; 8] = [
         glow: false,
         lyr_scale: 1.0,
         lyr_accent_glow: false,
+        flow: true,
     },
     Theme {
         key: "neon",
@@ -93,6 +96,7 @@ pub const ALL: [Theme; 8] = [
         glow: true,
         lyr_scale: 1.08,
         lyr_accent_glow: true,
+        flow: true,
     },
     Theme {
         key: "sakura",
@@ -115,6 +119,7 @@ pub const ALL: [Theme; 8] = [
         glow: false,
         lyr_scale: 1.0,
         lyr_accent_glow: false,
+        flow: true,
     },
     Theme {
         key: "forest",
@@ -137,6 +142,7 @@ pub const ALL: [Theme; 8] = [
         glow: false,
         lyr_scale: 1.0,
         lyr_accent_glow: false,
+        flow: true,
     },
     Theme {
         key: "vinyl",
@@ -159,6 +165,7 @@ pub const ALL: [Theme; 8] = [
         glow: false,
         lyr_scale: 0.95,
         lyr_accent_glow: false,
+        flow: true,
     },
     Theme {
         key: "glass",
@@ -181,6 +188,7 @@ pub const ALL: [Theme; 8] = [
         glow: true,
         lyr_scale: 1.12,
         lyr_accent_glow: false,
+        flow: true,
     },
     Theme {
         key: "paper",
@@ -203,6 +211,7 @@ pub const ALL: [Theme; 8] = [
         glow: false,
         lyr_scale: 1.0,
         lyr_accent_glow: false,
+        flow: true,
     },
     Theme {
         key: "ocean",
@@ -225,6 +234,30 @@ pub const ALL: [Theme; 8] = [
         glow: false,
         lyr_scale: 1.0,
         lyr_accent_glow: true,
+        flow: true,
+    },
+    Theme {
+        key: "flow",
+        name: "Flow",
+        blurb: "ジャケットの色がゆっくり流れる",
+        light: false,
+        bg: (16, 16, 18),
+        menu: (30, 30, 32),
+        text: (255, 255, 255),
+        dim: (218, 218, 224),
+        faint: (165, 165, 172),
+        accent: 0xFFFFFF,
+        accent2: 0xD8D8E0,
+        gradient: false,
+        cover: Some(150),
+        np_cover: Some(80),
+        wash: None,
+        blobs: &[],
+        side: 40,
+        glow: false,
+        lyr_scale: 1.12,
+        lyr_accent_glow: false,
+        flow: true,
     },
 ];
 

@@ -113,6 +113,8 @@ pub struct Playlist {
 #[derive(Clone, Debug)]
 pub struct Shelf {
     pub title: String,
+    /// What SoundCloud calls the row ("soundcloud:selections:trending-by-genre-playlists").
+    pub urn: String,
     /// The line under the title ("Relive the tracks that defined your 2026…"), if any.
     pub desc: String,
     pub items: Vec<Card>,
@@ -646,6 +648,7 @@ impl Api {
             .iter()
             .map(|m| Shelf {
                 title: m["title"].as_str().unwrap_or("").into(),
+                urn: m["urn"].as_str().unwrap_or("").into(),
                 desc: m["description"].as_str().unwrap_or("").into(),
                 items: m["items"]["collection"].as_array().into_iter().flatten().filter_map(parse_card).collect(),
             })
