@@ -242,6 +242,7 @@ impl App {
             np_tab: NpTab::Art,
             lang: settings.lang,
         };
+        std::thread::spawn(art::trim_cache);
         app.load_home(&cc.egui_ctx);
         // What was last seen, at once; the fresh answers replace it when they come.
         if let Some(h) = soundpuff_core::api::Api::home_saved() {
@@ -249,6 +250,15 @@ impl App {
         }
         if app.signed_in() {
             app.load_me(&cc.egui_ctx);
+            // The account and its recently played as last seen, until the fresh ones come.
+            if let Some(u) = soundpuff_core::api::Api::me_saved() {
+                playback::lock(&app.pb).user = Some(u.id);
+                app.me = Load::Ready(u);
+            }
+            if let Some(r) = soundpuff_core::api::Api::recent_saved() {
+                app.recent = Load::Ready(r);
+                app.spawn(&cc.egui_ctx, |a| a.recent(), Msg::Recent);
+            }
         }
         app
     }

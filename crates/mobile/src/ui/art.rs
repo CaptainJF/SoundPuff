@@ -84,11 +84,38 @@ pub fn max_side(url: &str) -> u32 {
 fn fetch(api: &Api, url: &str) -> Option<(ColorImage, ColorImage)> {
     let max = max_side(url);
     let url = url.replace("-large.", "-t300x300.");
-    let bytes = api.http.get(&url).send().ok()?.error_for_status().ok()?.bytes().ok()?;
+    // Kept on disk: the next start draws it without the network (and its data).
+    let file = art_dir().join(format!("{:016x}", {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut h);
+        h.finish()
+    }));
+    let bytes = match std::fs::read(&file) {
+        Ok(b) if !b.is_empty() => b,
+        _ => {
+            let b = api.http.get(&url).send().ok()?.error_for_status().ok()?.bytes().ok()?.to_vec();
+            let _ = std::fs::create_dir_all(art_dir());
+            let _ = std::fs::write(&file, &b);
+            b
+        }
+    };
     let img = image::load_from_memory(&bytes).ok()?;
     let img = if img.width().max(img.height()) > max { img.thumbnail(max, max) } else { img };
     let small = image::imageops::blur(&img.thumbnail(48, 48).to_rgba8(), 2.0);
     let rgba = img.to_rgba8();
     let to = |b: &image::RgbaImage| ColorImage::from_rgba_unmultiplied([b.width() as usize, b.height() as usize], b.as_raw());
     Some((to(&rgba), to(&small)))
+}
+
+fn art_dir() -> std::path::PathBuf {
+    soundpuff_core::cache_root().join("art-cache")
+}
+
+/// Clears the picture cache once it holds over 1000 pictures (some 30 MB), so it can't grow
+/// without end. Called at start.
+pub fn trim_cache() {
+    if std::fs::read_dir(art_dir()).map(|d| d.count()).unwrap_or(0) > 1000 {
+        let _ = std::fs::remove_dir_all(art_dir());
+    }
 }
