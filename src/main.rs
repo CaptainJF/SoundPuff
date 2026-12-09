@@ -3317,7 +3317,7 @@ impl App {
             match lib {
                 Lib::Overview => {
                     if let Some(ov) = &ov {
-                        let like_cards: Vec<Card> = ov.likes.iter().map(|t| Card { title: t.title.clone(), sub: t.artist.clone(), artwork: t.artwork.clone(), target: Target::System(vec![t.id]) }).collect();
+                        let like_cards: Vec<Card> = ov.likes.iter().map(|t| Card { title: t.title.clone(), sub: t.artist.clone(), artwork: t.artwork.clone(), target: Target::System(vec![t.id]), badge: None }).collect();
                         let rows: [(&str, &Vec<Card>, Option<Lib>); 6] = [
                             (tl("最近再生した"), &ov.recent, None),
                             (tl("いいね"), &like_cards, Some(Lib::Likes)),

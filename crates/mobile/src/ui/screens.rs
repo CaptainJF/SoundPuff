@@ -594,7 +594,7 @@ fn profile(app: &mut App, ui: &mut Ui, i: usize) {
                     ui.vertical_centered(|ui| ui.spinner());
                 }
                 for pl in lists.unwrap_or_default() {
-                    let c = Card { title: pl.title.clone(), sub: soundpuff_core::i18n::tlf(tl("{} 曲"), &[&pl.count]), artwork: pl.artwork.clone(), target: Target::Playlist(pl.id) };
+                    let c = Card { title: pl.title.clone(), sub: soundpuff_core::i18n::tlf(tl("{} 曲"), &[&pl.count]), artwork: pl.artwork.clone(), target: Target::Playlist(pl.id), badge: None };
                     if card_row(app, ui, &c) {
                         app.open_list(&ctx, c.title.clone(), c.artwork.clone(), c.target.clone());
                     }
@@ -691,6 +691,26 @@ pub fn job_line(ui: &Ui, parts: &[(&str, FontId, egui::Color32)], w: f32, rows: 
     Line { galley: ui.painter().layout_job(job), spots }
 }
 
+/// Tabs side by side with a line under the chosen one, which slides when another is picked.
+/// The one tapped, if any.
+fn underline_tabs(ui: &mut Ui, names: &[&str], cur: usize, salt: &str) -> Option<usize> {
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    let w = bar.width() / names.len().max(1) as f32;
+    let mut picked = None;
+    for (k, n) in names.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(bar.left() + w * k as f32, bar.top()), vec2(w, bar.height()));
+        let on = cur == k;
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *n, if on { bold(15.0) } else { FontId::proportional(15.0) }, if on { text() } else { dim() });
+        if ui.interact(cell, ui.scope_id().with((salt, k)), Sense::click()).clicked() {
+            picked = Some(k);
+        }
+    }
+    let x = ui.ctx().animate_value_with_time(ui.scope_id().with((salt, "line")), bar.left() + w * cur as f32, 0.2);
+    ui.painter().hline(bar.x_range(), bar.bottom(), egui::Stroke::new(1.0, faint().gamma_multiply(0.4)));
+    ui.painter().rect_filled(Rect::from_min_max(pos2(x + 12.0, bar.bottom() - 2.5), pos2(x + w - 12.0, bar.bottom())), 1.0, accent());
+    picked
+}
+
 /// A tile: square (round for a person) picture with its title under it. True when tapped.
 fn card(app: &mut App, ui: &mut Ui, c: &Card) -> bool {
     let side = CARD;
@@ -701,7 +721,27 @@ fn card(app: &mut App, ui: &mut Ui, c: &Card) -> bool {
     let pic = Rect::from_min_size(r.min, vec2(side, side));
     let round = if c.round() { side / 2.0 } else { 8.0 };
     cover(app, ui, pic, c.artwork.as_deref(), round);
-    let g = job_line(ui, &[(&c.title, FontId::proportional(14.0), text())], side, 2);
+    if let Some(b) = c.badge {
+        // A dark band along the bottom (the picture is only the top track's cover, white ones
+        // included), and the label on it: "↗ TRENDING", "◉ STATION".
+        // A fade, then a solid strip whose bottom corners follow the card's.
+        let (clear, dark) = (egui::Color32::from_black_alpha(0), egui::Color32::from_black_alpha(170));
+        let strip = Rect::from_min_max(pos2(pic.left(), pic.bottom() - 24.0), pic.max);
+        let fade = Rect::from_min_max(pos2(pic.left(), strip.top() - 18.0), pos2(pic.right(), strip.top()));
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(fade.left_top(), clear);
+        mesh.colored_vertex(fade.right_top(), clear);
+        mesh.colored_vertex(fade.right_bottom(), dark);
+        mesh.colored_vertex(fade.left_bottom(), dark);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        let p = ui.painter_at(pic);
+        p.add(mesh);
+        p.rect_filled(strip, egui::CornerRadius { nw: 0, ne: 0, sw: round as u8, se: round as u8 }, dark);
+        let mark = if b == "STATION" { "◉" } else { "↗" };
+        p.text(pos2(pic.left() + 8.0, pic.bottom() - 9.0), Align2::LEFT_BOTTOM, format!("{mark} {b}"), bold(11.0), egui::Color32::WHITE);
+    }
+    let g = job_line(ui, &[(&c.title, bold(14.0), text())], side, 2);
     g.put(ui, pos2(r.left(), pic.bottom() + 4.0), text());
     resp.clicked()
 }
@@ -793,20 +833,9 @@ fn search(app: &mut App, ui: &mut Ui) {
     let Some(res) = app.search.ready().cloned() else { return };
     // The kinds, as tabs with a line under the chosen one.
     let names = [tl("すべて"), tl("曲"), tl("プロフィール"), tl("プレイリスト"), tl("アルバム")];
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-    let w = bar.width() / names.len() as f32;
-    for (k, n) in names.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(bar.left() + w * k as f32, bar.top()), vec2(w, bar.height()));
-        let on = app.search_tab == k;
-        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *n, if on { bold(14.0) } else { FontId::proportional(14.0) }, if on { text() } else { dim() });
-        if on {
-            ui.painter().rect_filled(Rect::from_min_max(pos2(cell.left() + 8.0, cell.bottom() - 2.5), pos2(cell.right() - 8.0, cell.bottom())), 1.0, text());
-        }
-        if ui.interact(cell, ui.scope_id().with(("stab", k)), Sense::click()).clicked() {
-            app.search_tab = k;
-        }
+    if let Some(k) = underline_tabs(ui, &names, app.search_tab, "stab") {
+        app.search_tab = k;
     }
-    ui.painter().hline(bar.x_range(), bar.bottom(), egui::Stroke::new(1.0, faint().gamma_multiply(0.4)));
     let nothing = res.tracks.is_empty() && res.users.is_empty() && res.playlists.is_empty() && res.albums.is_empty();
     if nothing {
         ui.add_space(S_L);
@@ -844,7 +873,7 @@ fn search(app: &mut App, ui: &mut Ui) {
 }
 
 fn user_card(u: &User) -> Card {
-    Card { title: u.name.clone(), sub: soundpuff_core::i18n::tlf(tl("フォロワー {}"), &[&soundpuff_core::fmt_count(u.followers)]), artwork: u.avatar.clone(), target: Target::User(u.clone()) }
+    Card { title: u.name.clone(), sub: soundpuff_core::i18n::tlf(tl("フォロワー {}"), &[&soundpuff_core::fmt_count(u.followers)]), artwork: u.avatar.clone(), target: Target::User(u.clone()), badge: None }
 }
 
 /// The All tab, laid out as the desktop app's: the top result (the best-matching person, else
@@ -963,23 +992,11 @@ fn library(app: &mut App, ui: &mut Ui) {
         }
         return;
     }
-    // Likes, Playlists, Following, History.
+    // Likes, Playlists, Following, History: tabs with a line under the chosen one, as Search.
     let tabs = [tl("いいね"), tl("プレイリスト"), tl("フォロー中"), tl("履歴")];
-    hrow(ui, "libtabs", |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(PAD);
-            for (k, name) in tabs.iter().enumerate() {
-                let on = app.lib_tab == k;
-                let b = egui::Button::new(RichText::new(*name).size(14.0).color(if on { rgb(themes::current().bg) } else { text() }))
-                    .fill(if on { accent() } else { rgb(themes::current().menu) })
-                    .corner_radius(18.0)
-                    .min_size(vec2(0.0, 40.0));
-                if ui.add(b).clicked() {
-                    app.lib_tab = k;
-                }
-            }
-        });
-    });
+    if let Some(k) = underline_tabs(ui, &tabs, app.lib_tab, "ltab") {
+        app.lib_tab = k;
+    }
     ui.add_space(6.0);
     match app.lib_tab {
         0 => {

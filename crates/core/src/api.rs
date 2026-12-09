@@ -128,6 +128,8 @@ pub struct Card {
     pub sub: String,
     pub artwork: Option<String>,
     pub target: Target,
+    /// The label SoundCloud's app puts on the picture ("TRENDING", "STATION"), if any.
+    pub badge: Option<&'static str>,
 }
 
 /// What a soundcloud.com link points at.
@@ -320,12 +322,14 @@ impl Api {
                 sub: v["user"]["username"].as_str().unwrap_or("").into(),
                 artwork: v["artwork_url"].as_str().map(|a| a.replace("-large.", "-t500x500.")),
                 target: Target::Playlist(v["id"].as_u64().unwrap_or(0)),
+                badge: None,
             }),
             "system-playlist" => Resolved::List(Card {
                 title: v["title"].as_str().unwrap_or("").into(),
                 sub: v["short_description"].as_str().unwrap_or("").into(),
                 artwork: v["artwork_url"].as_str().or(v["calculated_artwork_url"].as_str()).map(String::from),
                 target: Target::SystemUrn(v["urn"].as_str().unwrap_or("").into()),
+                badge: badge(&v),
             }),
             k => anyhow::bail!("{}", tlf(tl("この種類のリンクには対応していません: {}"), &[&k])),
         })
@@ -957,7 +961,21 @@ fn parse_card(it: &Value) -> Option<Card> {
         Target::System(_) | Target::SystemUrn(_) => (it["title"].as_str().unwrap_or("").to_string(), it["short_description"].as_str().filter(|s| !s.is_empty()).or_else(|| it["user"]["username"].as_str()).unwrap_or("").to_string()),
         Target::Playlist(_) => (it["title"].as_str().unwrap_or("").to_string(), it["user"]["username"].as_str().unwrap_or("").to_string()),
     };
-    Some(Card { title, sub, artwork: art, target })
+    Some(Card { title, sub, artwork: art, badge: badge(it), target })
+}
+
+/// The label for a system playlist's picture, as the official app: its pictures are only the
+/// top track's cover ("artwork_url" is null), so the label says what the card is.
+fn badge(it: &Value) -> Option<&'static str> {
+    let feature = it["tracking_feature_name"].as_str().unwrap_or("");
+    let urn = it["urn"].as_str().unwrap_or("");
+    if feature.contains("trending") || urn.contains("trending") {
+        Some("TRENDING")
+    } else if urn.contains("station") {
+        Some("STATION")
+    } else {
+        None
+    }
 }
 
 /// What soundcloud.com shows for someone with no picture.
