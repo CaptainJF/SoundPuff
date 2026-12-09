@@ -4411,6 +4411,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         let fs = self.fullscreen;
         // ⌄ closes now playing (and leaves full screen).
         let cr = if fs { Rect::from_center_size(pos2(s.left() + 51.0, s.top() + 41.0), Vec2::splat(34.0)) } else { Rect::from_min_size(pos2(s.left() + traffic_lights(&ctx).x + NOTCH_PAD_EDGE, s.top() + NOTCH_TOP), NOTCH_BUTTON) };
+        // On macOS, level with the traffic lights beside it.
+        #[cfg(target_os = "macos")]
+        let cr = if fs { cr } else { Rect::from_center_size(pos2(cr.center().x, s.top() + TRAFFIC_LIGHTS_MID as f32), NOTCH_BUTTON) };
         let close = n.interact(cr, egui::Id::unique("np-notch-close"), Sense::click());
         let h = ctx.animate_bool_with_time(close.id.with("h"), close.hovered(), 0.12);
         if fs {
