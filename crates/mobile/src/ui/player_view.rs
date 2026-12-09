@@ -303,6 +303,51 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
             }
             // Before the first line or on a blank one, follow the next sung line instead.
             let focus = best.lines.iter().enumerate().skip(now.unwrap_or(0)).find(|(_, l)| !l.gap).map(|(k, _)| k);
+            // Apple Music's way: the list jumps to its new place, but every line slides there on
+            // its own spring (a slight overshoot), the ones further down a moment later.
+            let (now_t, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.05)));
+            let n_lines = best.lines.len();
+            let mut moving = false;
+            let mut shift = vec![0.0f32; n_lines];
+            match (free, app.lyr_pos) {
+                (false, Some(t)) => {
+                    if app.lyr_spring.len() != n_lines {
+                        // Back from scrolling by hand (marked by a negative time): slide from there.
+                        let from = if app.lyr_wave.2 < 0.0 { app.lyr_wave.1 } else { t };
+                        app.lyr_spring = vec![(from, 0.0); n_lines];
+                        app.lyr_wave = (from, t, now_t);
+                    }
+                    if (t - app.lyr_wave.1).abs() > 0.5 {
+                        app.lyr_wave = (app.lyr_wave.1, t, now_t);
+                    }
+                    let (prev, _, since) = app.lyr_wave;
+                    let f = focus.unwrap_or(0) as f32;
+                    let w = std::f32::consts::TAU / 0.55;
+                    let zeta = 0.8;
+                    for (k, (x, v)) in app.lyr_spring.iter_mut().enumerate() {
+                        let delay = ((k as f32 - f + 1.0).max(0.0) * 0.04).min(0.32) as f64;
+                        let goal = if now_t - since < delay { prev } else { t };
+                        let steps = 4;
+                        let h = dt / steps as f32;
+                        for _ in 0..steps {
+                            let a = -w * w * (*x - goal) - 2.0 * zeta * w * *v;
+                            *v += a * h;
+                            *x += *v * h;
+                        }
+                        if (*x - t).abs() > 0.3 || v.abs() > 1.0 || goal != t {
+                            moving = true;
+                        } else {
+                            *x = t;
+                            *v = 0.0;
+                        }
+                        shift[k] = t - *x;
+                    }
+                }
+                _ => app.lyr_spring.clear(),
+            }
+            if moving {
+                ui.ctx().request_repaint();
+            }
             let out = area.show(ui, |ui| {
                 // Enough room above that even the first line can sit at the focus point.
                 ui.add_space(r.height() * 0.4);
@@ -322,7 +367,7 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
                     let size = 21.0 + 3.0 * t;
                     let g = ui.painter().layout(line.text.clone(), bold(size), col, w);
                     let (lr, resp) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::click());
-                    ui.painter().galley(lr.min, g, col);
+                    ui.painter().galley(lr.min + vec2(0.0, shift[k]), g, col);
                     if resp.clicked() {
                         seek_to = Some(line.start);
                     }
@@ -338,15 +383,16 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
                 if let Some(lr) = out.inner {
                     // Glide toward the current line, keeping it a little above the middle.
                     let want = (out.state.unclamped_offset().y + lr.center().y - (r.top() + r.height() * 0.4)).max(0.0);
-                    let cur = out.state.unclamped_offset().y;
-                    let dt = ui.input(|i| i.stable_dt).min(0.05);
-                    app.lyr_pos = Some(if (want - cur).abs() > 0.5 { cur + (want - cur) * (1.0 - (-dt * 7.0).exp()) } else { want });
-                    if (want - cur).abs() > 0.5 {
+                    // The list itself goes straight there; the lines' springs do the moving.
+                    if app.lyr_pos.is_none_or(|p| (p - want).abs() > 0.5) {
                         ui.ctx().request_repaint();
                     }
+                    app.lyr_pos = Some(want);
                 }
             } else {
                 app.lyr_pos = None;
+                let y = out.state.offset().y;
+                app.lyr_wave = (y, y, -1.0);
                 // "Back to now", as the official app.
                 let br = Rect::from_center_size(pos2(r.center().x, r.bottom() - 34.0), vec2(176.0, 40.0));
                 let p = ui.painter_at(r);

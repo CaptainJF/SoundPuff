@@ -164,6 +164,10 @@ pub struct App {
     pub lyr_free: bool,
     /// Where the following lyrics are scrolled to (eased toward the current line).
     pub lyr_pos: Option<f32>,
+    /// Each lyric line's own scroll (position, speed), springing after `lyr_pos` (Apple Music's way).
+    pub lyr_spring: Vec<(f32, f32)>,
+    /// The scroll the lines were heading for before the last change, and when it changed.
+    pub lyr_wave: (f32, f32, f64),
     /// How far the player has been pulled down (to put it away).
     pub np_drag: f32,
     pub comments: Option<(u64, Load<Vec<Comment>>)>,
@@ -247,6 +251,8 @@ impl App {
             lyrics: None,
             lyr_free: false,
             lyr_pos: None,
+            lyr_spring: Vec::new(),
+            lyr_wave: (0.0, 0.0, 0.0),
             np_drag: 0.0,
             comments: None,
             np_tab: NpTab::Art,
