@@ -151,7 +151,7 @@ pub fn now_playing(t: &Track, playing: bool) {
 pub fn now_playing_at(t: &Track, playing: bool, pos_ms: i64) {
     let _ = (t, playing, pos_ms);
     on_android!(android::now_playing(t, playing, pos_ms));
-    on_ios!(ios::now_playing(t.title.clone(), t.artist.clone(), t.duration_ms, pos_ms, playing));
+    on_ios!(ios::now_playing(t.title.clone(), t.artist.clone(), t.artwork.as_deref().unwrap_or("").replace("-large.", "-t500x500."), t.duration_ms, pos_ms, playing));
 }
 
 pub fn stop_service() {

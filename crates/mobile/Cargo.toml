@@ -29,7 +29,8 @@ eframe = { version = "0.37", default-features = false, features = ["wgpu", "defa
 objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = "0.3"
-objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSArray", "NSDictionary", "NSValue", "NSURL", "NSURLRequest", "NSHTTPCookie", "NSObject", "NSRunLoop", "NSDate", "NSLocale", "NSThread", "block2"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSArray", "NSDictionary", "NSValue", "NSURL", "NSURLRequest", "NSHTTPCookie", "NSObject", "NSRunLoop", "NSDate", "NSLocale", "NSThread", "NSData", "block2"] }
 objc2-ui-kit = { version = "0.3", features = ["std", "UIApplication", "UIResponder", "UIView", "UIWindow", "UIViewController", "UIAlertController", "UITextField", "UIControl", "UIGeometry", "UIScreen", "UIImage", "block2", "objc2-core-foundation", "UIWindowScene", "UIScene", "UISceneDefinitions", "UINavigationController", "UIBarButtonItem", "UIBarItem", "UINavigationItem"] }
 objc2-web-kit = { version = "0.3", features = ["std", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKHTTPCookieStore", "WKNavigation", "WKNavigationDelegate", "objc2-core-foundation", "block2"] }
 objc2-avf-audio = { version = "0.3", features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }

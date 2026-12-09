@@ -5071,6 +5071,7 @@ dependencies = [
  "objc2-media-player",
  "objc2-ui-kit 0.3.2",
  "objc2-web-kit",
+ "reqwest",
  "soundpuff-core",
  "winit",
 ]

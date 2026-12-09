@@ -17,11 +17,11 @@ use objc2::{MainThreadMarker, msg_send};
 use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
 use objc2_foundation::{NSArray, NSHTTPCookie, NSMutableDictionary, NSNumber, NSString, NSURL, NSURLRequest};
 use objc2_media_player::{
-    MPChangePlaybackPositionCommandEvent, MPMediaItemPropertyArtist, MPMediaItemPropertyPlaybackDuration, MPMediaItemPropertyTitle, MPNowPlayingInfoCenter,
+    MPChangePlaybackPositionCommandEvent, MPMediaItemPropertyArtist, MPMediaItemPropertyArtwork, MPMediaItemPropertyPlaybackDuration, MPMediaItemPropertyTitle, MPNowPlayingInfoCenter,
     MPNowPlayingInfoPropertyElapsedPlaybackTime, MPNowPlayingInfoPropertyPlaybackRate, MPNowPlayingPlaybackState, MPRemoteCommandCenter, MPRemoteCommandEvent,
     MPRemoteCommandHandlerStatus,
 };
-use objc2_ui_kit::{UIAlertAction, UIAlertActionStyle, UIAlertController, UIAlertControllerStyle, UIApplication, UITextField, UIViewController, UIWindow};
+use objc2_ui_kit::{UIImage, UIAlertAction, UIAlertActionStyle, UIAlertController, UIAlertControllerStyle, UIApplication, UITextField, UIViewController, UIWindow};
 use objc2_ui_kit::{UIBarButtonItem, UIBarButtonSystemItem, UINavigationController, UIView};
 use objc2_web_kit::{WKWebViewConfiguration, WKWebsiteDataStore};
 
@@ -106,22 +106,84 @@ pub fn init_audio() {
     }
 }
 
+/// The cover shown on the lock screen: its URL, and the picture once fetched.
+struct Art {
+    url: String,
+    image: Option<Retained<AnyObject>>,
+}
+
+thread_local! {
+    static ART: RefCell<Option<Art>> = const { RefCell::new(None) };
+    /// The last call, to send again when the cover arrives.
+    static LAST: RefCell<Option<(String, String, u64, i64, bool)>> = const { RefCell::new(None) };
+}
+
+/// Fetches `url` off the main thread, then shows it (if it's still the song on).
+fn fetch_art(url: String) {
+    std::thread::spawn(move || {
+        let bytes = reqwest::blocking::get(&url).and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).ok();
+        let Some(bytes) = bytes else { return };
+        on_main(move |_| unsafe {
+            let still = ART.with(|a| a.borrow().as_ref().is_some_and(|a| a.url == url));
+            if !still {
+                return;
+            }
+            let data = objc2_foundation::NSData::with_bytes(&bytes);
+            let Some(img) = UIImage::imageWithData(&data) else { return };
+            let size = img.size();
+            let held: Retained<AnyObject> = Retained::cast_unchecked(img);
+            let for_block = held.clone();
+            // The system asks for the picture at a size; the one we have does for all.
+            let handler = RcBlock::new(move |_s: objc2_core_foundation::CGSize| -> *mut AnyObject { Retained::as_ptr(&for_block) as *mut AnyObject });
+            let cls = objc2::runtime::AnyClass::get(c"MPMediaItemArtwork").unwrap();
+            let a: objc2::rc::Allocated<AnyObject> = msg_send![cls, alloc];
+            let art: Retained<AnyObject> = msg_send![a, initWithBoundsSize: size, requestHandler: &*handler];
+            let _ = held;
+            ART.with(|a| {
+                if let Some(a) = a.borrow_mut().as_mut() {
+                    a.image = Some(art);
+                }
+            });
+            if let Some((t, ar, d, p, pl)) = LAST.with(|l| l.borrow().clone()) {
+                set_info(&t, &ar, d, p, pl);
+            }
+        });
+    });
+}
+
 /// What the lock screen and Control Centre show.
-pub fn now_playing(title: String, artist: String, duration_ms: u64, pos_ms: i64, playing: bool) {
-    on_main(move |_| unsafe {
+pub fn now_playing(title: String, artist: String, art_url: String, duration_ms: u64, pos_ms: i64, playing: bool) {
+    on_main(move |_| {
+        LAST.with(|l| *l.borrow_mut() = Some((title.clone(), artist.clone(), duration_ms, pos_ms, playing)));
+        let new = ART.with(|a| a.borrow().as_ref().map(|a| a.url != art_url).unwrap_or(true));
+        if new {
+            ART.with(|a| *a.borrow_mut() = Some(Art { url: art_url.clone(), image: None }));
+            if !art_url.is_empty() {
+                fetch_art(art_url);
+            }
+        }
+        set_info(&title, &artist, duration_ms, pos_ms, playing);
+    });
+}
+
+fn set_info(title: &str, artist: &str, duration_ms: u64, pos_ms: i64, playing: bool) {
+    unsafe {
         let info: Retained<NSMutableDictionary<NSString, AnyObject>> = NSMutableDictionary::new();
         let put = |k: &NSString, v: &AnyObject| {
             let _: () = msg_send![&*info, setObject: v, forKey: k];
         };
-        put(MPMediaItemPropertyTitle, &NSString::from_str(&title));
-        put(MPMediaItemPropertyArtist, &NSString::from_str(&artist));
+        put(MPMediaItemPropertyTitle, &NSString::from_str(title));
+        put(MPMediaItemPropertyArtist, &NSString::from_str(artist));
         put(MPMediaItemPropertyPlaybackDuration, &NSNumber::new_f64(duration_ms as f64 / 1000.0));
         put(MPNowPlayingInfoPropertyElapsedPlaybackTime, &NSNumber::new_f64(pos_ms.max(0) as f64 / 1000.0));
         put(MPNowPlayingInfoPropertyPlaybackRate, &NSNumber::new_f64(if playing { 1.0 } else { 0.0 }));
+        if let Some(art) = ART.with(|a| a.borrow().as_ref().and_then(|a| a.image.clone())) {
+            put(MPMediaItemPropertyArtwork, &art);
+        }
         let center = MPNowPlayingInfoCenter::defaultCenter();
         let _: () = msg_send![&*center, setNowPlayingInfo: &*info];
         center.setPlaybackState(if playing { MPNowPlayingPlaybackState::Playing } else { MPNowPlayingPlaybackState::Paused });
-    });
+    }
 }
 
 pub fn stop() {
