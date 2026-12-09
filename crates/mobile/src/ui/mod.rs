@@ -170,6 +170,10 @@ pub struct App {
     pub lyr_wave: (f32, f32, f64),
     /// How far the player has been pulled down (to put it away).
     pub np_drag: f32,
+    /// How far the player is up (0 put away, 1 open), eased toward where it's going.
+    pub np_show: f32,
+    /// How far down it's drawn while sliding (the frame's share of `np_show`).
+    pub np_slide: f32,
     pub comments: Option<(u64, Load<Vec<Comment>>)>,
     pub np_tab: NpTab,
     /// Settings page: the language picked.
@@ -254,6 +258,8 @@ impl App {
             lyr_spring: Vec::new(),
             lyr_wave: (0.0, 0.0, 0.0),
             np_drag: 0.0,
+            np_show: 0.0,
+            np_slide: 0.0,
             comments: None,
             np_tab: NpTab::Art,
             lang: settings.lang,
@@ -786,7 +792,8 @@ impl eframe::App for App {
         {
             // The glass bar only shows; the taps on it land here. Its four tabs share the
             // capsule (inset from the screen's sides) evenly, over the bar's top 49 pt.
-            let show = !self.nav.player_open() && self.menu_pick.is_none() && self.add_pick.is_none();
+            // (Not while the player is still sliding away: it would sit over it.)
+            let show = !self.nav.player_open() && self.np_show == 0.0 && self.menu_pick.is_none() && self.add_pick.is_none();
             if show {
                 let band = Rect::from_min_max(pos2(full.left() + 20.0, tabs.top()), pos2(full.right() - 20.0, tabs.top() + 49.0));
                 let w = band.width() / 4.0;
@@ -804,7 +811,19 @@ impl eframe::App for App {
             platform::ios::tab_bar(show, sel, [tl("ホーム"), tl("フィード"), tl("検索"), tl("ライブラリ")].map(String::from));
         }
 
-        if self.nav.player_open() {
+        // The player slides up from the bottom and back down, easing in place (as iOS sheets).
+        let goal = if self.nav.player_open() { 1.0 } else { 0.0 };
+        if self.np_show != goal {
+            let dt = ctx.input(|i| i.stable_dt).min(0.05);
+            self.np_show += (goal - self.np_show) * (1.0 - (-dt * 11.0).exp());
+            if (goal - self.np_show).abs() < 0.002 {
+                self.np_show = goal;
+            }
+            ctx.request_repaint();
+        }
+        if self.np_show > 0.0 {
+            let e = self.np_show;
+            self.np_slide = (1.0 - e) * full.height();
             player_view::full(self, ui, frame, full, safe);
         }
         // The search field (a real Android one) goes when the search screen isn't showing.
