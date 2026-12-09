@@ -655,24 +655,38 @@ fn profile(app: &mut App, ui: &mut Ui, i: usize) {
                 app.toggle_shuffle();
             }
         }
-        // SoundCloud's tabs, as chips.
+        // SoundCloud's tabs, as underlined names (as Search and Library); seven don't fit
+        // across, so the row scrolls sideways, the line sliding under the picked one.
         let tabs = [(Tab::Top, tl("人気")), (Tab::Tracks, tl("トラック")), (Tab::Reposts, tl("リポスト")), (Tab::Playlists, tl("プレイリスト")), (Tab::Followers, tl("フォロワー")), (Tab::Following, tl("フォロー中")), (Tab::About, tl("概要"))];
-        hrow(ui, ("ptabs", i), |ui| {
+        let out = hrow(ui, ("ptabs", i), |ui| {
             ui.horizontal(|ui| {
-                ui.add_space(PAD);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(PAD - 12.0);
+                let mut line = None;
                 for (tb, name) in tabs {
                     let on = tab == tb;
-                    let b = egui::Button::new(RichText::new(name).size(14.0).color(if on { rgb(themes::current().bg) } else { text() }))
-                        .fill(if on { text() } else { rgb(themes::current().menu) })
-                        .corner_radius(18.0)
-                        .min_size(vec2(0.0, 40.0));
-                    if ui.add(b).clicked() {
+                    let font = if on { bold(15.0) } else { FontId::proportional(15.0) };
+                    let g = ui.painter().layout_no_wrap(name.to_string(), font, if on { text() } else { dim() });
+                    let (cell, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 44.0), Sense::click());
+                    ui.painter().galley(cell.center() - g.size() / 2.0, g, text());
+                    if resp.clicked() {
                         pick = Some(tb);
                     }
+                    if on {
+                        line = Some(cell);
+                    }
                 }
-                ui.add_space(PAD);
+                ui.add_space(PAD - 12.0);
+                if let Some(c) = line {
+                    let id = ui.scope_id().with("ptab-line");
+                    let x0 = ui.ctx().animate_value_with_time(id.with(0), c.left(), 0.2);
+                    let x1 = ui.ctx().animate_value_with_time(id.with(1), c.right(), 0.2);
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(x0 + 10.0, c.bottom() - 2.5), pos2(x1 - 10.0, c.bottom())), 1.0, accent());
+                }
             });
         });
+        let r = out.inner_rect;
+        ui.painter().hline(r.x_range(), r.top() + 44.0, egui::Stroke::new(1.0, faint().gamma_multiply(0.4)));
         ui.add_space(S_M);
         if let Some(tb) = pick {
             app.user_tab(&ctx, i, tb);
