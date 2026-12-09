@@ -617,6 +617,13 @@ impl App {
         for e in platform::take_events() {
             match e {
                 platform::Event::Login(t) => self.signed_in_with(ctx, t),
+                platform::Event::Tab(k) => {
+                    let s = [Screen::Home, Screen::Feed, Screen::Search, Screen::Library][k.min(3)].clone();
+                    if s == Screen::Feed && self.feed.idle() {
+                        self.load_feed(ctx);
+                    }
+                    self.nav.tab(s);
+                }
                 platform::Event::Captcha(cookie) => {
                     self.api.set_datadome(&cookie, platform::web_ua());
                     if let Some((track, on)) = self.captcha_retry.take() {
@@ -679,10 +686,21 @@ impl eframe::App for App {
         self.paint_backdrop(ui, frame, full, false);
 
         // Bottom: tabs, and the mini player above them.
+        // iOS: the system's own tab bar (Liquid Glass) sits there instead, over the home strip.
+        #[cfg(target_os = "ios")]
+        let tabs_h = (platform::ios::tab_bar_height() - (full.bottom() - safe.bottom())).max(TAB_H);
+        #[cfg(not(target_os = "ios"))]
         let tabs_h = TAB_H;
         let tabs = Rect::from_min_max(pos2(safe.left(), safe.bottom() - tabs_h), safe.right_bottom());
         let mini = if snap.track.is_some() { Some(Rect::from_min_max(pos2(safe.left() + 8.0, tabs.top() - MINI_H - 6.0), pos2(safe.right() - 8.0, tabs.top() - 6.0))) } else { None };
+        #[cfg(not(target_os = "ios"))]
         let page = Rect::from_min_max(safe.min, pos2(safe.right(), mini.map_or(tabs.top(), |m| m.top() - 4.0)));
+        // iOS: the page runs on under the glass tab bar (and the mini player), as in Apple's own
+        // apps; its lists end with room for both (see `screens::vscroll`).
+        #[cfg(target_os = "ios")]
+        let page = Rect::from_min_max(safe.min, pos2(safe.right(), full.bottom()));
+        #[cfg(target_os = "ios")]
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("bottom-pad"), full.bottom() - mini.map_or(tabs.top(), |m| m.top() - 4.0)));
 
         let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
         page_ui.set_clip_rect(page);
@@ -691,7 +709,29 @@ impl eframe::App for App {
         if let Some(m) = mini {
             player_view::mini(self, ui, m);
         }
+        #[cfg(not(target_os = "ios"))]
         self.tab_bar(ui, tabs, full);
+        #[cfg(target_os = "ios")]
+        {
+            // The glass bar only shows; the taps on it land here. Its four tabs share the
+            // capsule (inset from the screen's sides) evenly, over the bar's top 49 pt.
+            let show = !self.nav.player_open() && self.menu_pick.is_none() && self.add_pick.is_none();
+            if show {
+                let band = Rect::from_min_max(pos2(full.left() + 20.0, tabs.top()), pos2(full.right() - 20.0, tabs.top() + 49.0));
+                let w = band.width() / 4.0;
+                for (k, s) in [Screen::Home, Screen::Feed, Screen::Search, Screen::Library].into_iter().enumerate() {
+                    let cell = Rect::from_min_size(pos2(band.left() + w * k as f32, band.top()), vec2(w, band.height()));
+                    if ui.interact(cell, egui::Id::new(("gtab", k)), Sense::click()).clicked() {
+                        if s == Screen::Feed && self.feed.idle() {
+                            self.load_feed(ui.ctx());
+                        }
+                        self.nav.tab(s);
+                    }
+                }
+            }
+            let sel = [Screen::Home, Screen::Feed, Screen::Search, Screen::Library].iter().position(|s| s == self.nav.root()).unwrap_or(0);
+            platform::ios::tab_bar(show, sel, [tl("ホーム"), tl("フィード"), tl("検索"), tl("ライブラリ")].map(String::from));
+        }
 
         if self.nav.player_open() {
             player_view::full(self, ui, frame, full, safe);

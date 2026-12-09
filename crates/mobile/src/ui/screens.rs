@@ -1355,7 +1355,10 @@ pub fn vscroll(ctx: &egui::Context) -> egui::ScrollArea {
     // Always drag-scrolls: egui's default (OnTouch) waits to have seen a touch, and the scroll
     // area isn't there to catch the first drag after launch, so that one did nothing.
     let drag = if drag_axis(ctx) == Some(false) { DragScroll::Never } else { DragScroll::Always };
-    egui::ScrollArea::vertical().scroll_source(ScrollSource { drag, ..Default::default() })
+    // Room at the end for what floats over the page's bottom (iOS: the tab bar, the mini player).
+    #[allow(deprecated)]
+    let pad: f32 = ctx.data(|d| d.get_temp(egui::Id::new("bottom-pad"))).unwrap_or(0.0);
+    egui::ScrollArea::vertical().scroll_source(ScrollSource { drag, ..Default::default() }).content_margin(egui::Margin { bottom: pad.clamp(0.0, 127.0) as i8, ..Default::default() })
 }
 
 /// A row that scrolls sideways, as on iOS and Android: a drag picks its direction in its first

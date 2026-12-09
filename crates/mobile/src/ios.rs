@@ -603,6 +603,95 @@ fn color(argb: u32) -> Retained<AnyObject> {
     unsafe { msg_send![cls, colorWithRed: r as f64 / 255.0, green: g as f64 / 255.0, blue: b as f64 / 255.0, alpha: 1.0f64] }
 }
 
+thread_local! {
+    /// The system tab bar (Liquid Glass on iOS 26), its delegate, and the tab last shown picked.
+    static TABS: RefCell<Option<(Retained<AnyObject>, Retained<TabDelegate>, usize)>> = const { RefCell::new(None) };
+}
+
+objc2::define_class!(
+    /// The tab bar's taps, passed on as `Event::Tab`.
+    #[unsafe(super(objc2_foundation::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    struct TabDelegate;
+
+    impl TabDelegate {
+        #[unsafe(method(tabBar:didSelectItem:))]
+        fn selected(&self, _bar: &AnyObject, item: &AnyObject) {
+            let tag: isize = unsafe { msg_send![item, tag] };
+            TABS.with(|t| if let Some(t) = t.borrow_mut().as_mut() { t.2 = tag as usize });
+            push_event(Event::Tab(tag as usize));
+        }
+    }
+);
+
+/// The bar's height in points: the standard 49 and the home-indicator strip under it.
+pub fn tab_bar_height() -> f32 {
+    let bottom = MainThreadMarker::new()
+        .and_then(|mtm| Some((key_window(mtm)?, REAL_INSETS.get()?)))
+        .map(|(w, real)| unsafe { real(&w, objc2::sel!(safeAreaInsets)) }.bottom as f32)
+        .unwrap_or(34.0);
+    49.0 + bottom
+}
+
+/// Shows the system tab bar along the bottom, as Apple's own apps (and AQUA LIFE's TabView):
+/// on iOS 26 it's drawn in Liquid Glass over the page. `labels` are the four tabs' names.
+pub fn tab_bar(show: bool, selected: usize, labels: [String; 4]) {
+    on_main(move |mtm| unsafe {
+        let Some(win) = key_window(mtm) else { return };
+        let exists = TABS.with(|t| t.borrow().is_some());
+        if !exists {
+            if !show {
+                return;
+            }
+            let cls = objc2::runtime::AnyClass::get(c"UITabBar").expect("UIKit");
+            let bar: Retained<AnyObject> = msg_send![cls, new];
+            let icons = ["house.fill", "square.stack.fill", "magnifyingglass", "books.vertical.fill"];
+            let item_cls = objc2::runtime::AnyClass::get(c"UITabBarItem").expect("UIKit");
+            let mut items = Vec::new();
+            for (k, (label, icon)) in labels.iter().zip(icons).enumerate() {
+                let img: Option<Retained<AnyObject>> = msg_send![objc2::class!(UIImage), systemImageNamed: &*NSString::from_str(icon)];
+                let a: objc2::rc::Allocated<AnyObject> = msg_send![item_cls, alloc];
+                let item: Retained<AnyObject> = msg_send![a, initWithTitle: &*NSString::from_str(label), image: img.as_deref(), tag: k as isize];
+                items.push(item);
+            }
+            let arr = NSArray::from_retained_slice(&items);
+            let _: () = msg_send![&*bar, setItems: &*arr, animated: false];
+            let _: () = msg_send![&*bar, setOverrideUserInterfaceStyle: 2isize]; // dark
+            let white: Retained<AnyObject> = msg_send![objc2::class!(UIColor), whiteColor];
+            let _: () = msg_send![&*bar, setTintColor: &*white];
+            let delegate: Retained<TabDelegate> = msg_send![mtm.alloc::<TabDelegate>(), init];
+            let _: () = msg_send![&*bar, setDelegate: &*delegate];
+            // Shown, not touched: taps fall through to the page (egui), which switches the tab
+            // in its own frame. A tap UIKit took would wait for the next touch to be drawn.
+            let _: () = msg_send![&*bar, setUserInteractionEnabled: false];
+            let _: () = msg_send![&*win, addSubview: &*bar];
+            TABS.with(|t| *t.borrow_mut() = Some((bar, delegate, usize::MAX)));
+        }
+        TABS.with(|t| {
+            let mut t = t.borrow_mut();
+            let Some((bar, _, last)) = t.as_mut() else { return };
+            let hidden: bool = msg_send![&**bar, isHidden];
+            if hidden == show {
+                let _: () = msg_send![&**bar, setHidden: !show];
+            }
+            let bounds: objc2_core_foundation::CGRect = msg_send![&*win, bounds];
+            let h = tab_bar_height() as f64;
+            let frame = objc2_core_foundation::CGRect::new(
+                objc2_core_foundation::CGPoint::new(0.0, bounds.size.height - h),
+                objc2_core_foundation::CGSize::new(bounds.size.width, h),
+            );
+            let _: () = msg_send![&**bar, setFrame: frame];
+            if *last != selected {
+                let items: Retained<NSArray<AnyObject>> = msg_send![&**bar, items];
+                if let Some(item) = items.iter().nth(selected) {
+                    let _: () = msg_send![&**bar, setSelectedItem: &*item];
+                }
+                *last = selected;
+            }
+        });
+    });
+}
+
 /// Shows (or moves) the search field over `spec.rect` (pixels), as Android does.
 pub fn search_field(spec: super::FieldSpec) {
     on_main(move |mtm| unsafe {

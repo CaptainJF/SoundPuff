@@ -47,6 +47,8 @@ pub enum Event {
     Text(String),
     /// A solved CAPTCHA's pass (the `datadome` cookie, as the page set it).
     Captcha(String),
+    /// The system tab bar's tab `k` was tapped (iOS).
+    Tab(usize),
 }
 
 static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
