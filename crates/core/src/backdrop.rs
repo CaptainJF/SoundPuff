@@ -270,12 +270,17 @@ pub fn paint(p: &egui::Painter, rect: egui::Rect, f: Frame) {
     p.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 }
 
-// iOS draws with wgpu (Metal), where this GL shader can't run: callers paint their still
-// backdrop instead.
+// iOS draws with wgpu (Metal), where GL can't run: the same shader in WGSL.
+#[cfg(target_os = "ios")]
+#[path = "backdrop_wgpu.rs"]
+pub mod wgpu_flow;
+
 #[cfg(target_os = "ios")]
 pub fn failed() -> bool {
-    true
+    !wgpu_flow::ready()
 }
 
 #[cfg(target_os = "ios")]
-pub fn paint(_p: &egui::Painter, _rect: egui::Rect, _f: Frame) {}
+pub fn paint(p: &egui::Painter, rect: egui::Rect, f: Frame) {
+    wgpu_flow::paint(p, rect, f);
+}

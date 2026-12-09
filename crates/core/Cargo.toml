@@ -31,5 +31,8 @@ cbc = "0.1"
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["glow"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["wgpu"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }

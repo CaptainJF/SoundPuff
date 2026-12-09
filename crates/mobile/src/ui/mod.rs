@@ -161,6 +161,9 @@ impl App {
             // After UIKit has started: the lock screen's buttons only take hold then.
             platform::ios::set_ctx(&cc.egui_ctx);
             platform::ios::init_audio();
+            if let Some(rs) = &cc.wgpu_render_state {
+                soundpuff_core::backdrop::wgpu_flow::init(rs);
+            }
         }
         let settings = platform::Settings::load();
         themes::set(settings.theme.min(themes::ALL.len() - 1));
