@@ -301,8 +301,11 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
             if let (false, Some(v)) = (free, app.lyr_pos) {
                 area = area.vertical_scroll_offset(v);
             }
+            // Before the first line or on a blank one, follow the next sung line instead.
+            let focus = best.lines.iter().enumerate().skip(now.unwrap_or(0)).find(|(_, l)| !l.gap).map(|(k, _)| k);
             let out = area.show(ui, |ui| {
-                ui.add_space(r.height() * 0.3);
+                // Enough room above that even the first line can sit at the focus point.
+                ui.add_space(r.height() * 0.4);
                 let w = ui.available_width();
                 let mut target = None;
                 for (k, line) in best.lines.iter().enumerate() {
@@ -323,7 +326,7 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
                     if resp.clicked() {
                         seek_to = Some(line.start);
                     }
-                    if on {
+                    if Some(k) == focus {
                         target = Some(lr);
                     }
                     ui.add_space(14.0);
