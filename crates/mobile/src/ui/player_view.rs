@@ -365,8 +365,12 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
                     let hi = if accent_glow { accent() } else { text() };
                     let col = faint().lerp_to_gamma(hi, t);
                     let size = 21.0 + 3.0 * t;
-                    let g = ui.painter().layout(line.text.clone(), bold(size), col, w);
-                    let (lr, resp) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::click());
+                    // The room it takes is that of its biggest size, and the narrower width at a
+                    // smaller size keeps the line breaks where they are: growing or shrinking moves
+                    // nothing else (a two-line lyric used to jolt everything under it).
+                    let full = ui.painter().layout(line.text.clone(), bold(24.0), col, w);
+                    let g = ui.painter().layout(line.text.clone(), bold(size), col, w * size / 24.0 + 1.0);
+                    let (lr, resp) = ui.allocate_exact_size(vec2(w, full.size().y), Sense::click());
                     ui.painter().galley(lr.min + vec2(0.0, shift[k]), g, col);
                     if resp.clicked() {
                         seek_to = Some(line.start);
