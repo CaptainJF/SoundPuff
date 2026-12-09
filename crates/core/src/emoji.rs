@@ -10,6 +10,8 @@ use std::sync::{Mutex, OnceLock};
 use egui::{Align, Align2, Color32, FontId, Painter, Pos2, Rect, TextureHandle, pos2, vec2};
 
 const CDN: &str = "https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/64";
+/// Google's (as Android draws them), for the phone app.
+const CDN_GOOGLE: &str = "https://cdn.jsdelivr.net/npm/emoji-datasource-google@15.1.2/img/google/64";
 /// For the few emoji Apple's set lacks (or a fetch that fails): Twitter's.
 const TWEMOJI: &str = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72";
 
@@ -25,20 +27,30 @@ struct Set {
     /// Loaded images; `None` while one is being fetched (or if it failed).
     tex: Mutex<HashMap<String, Option<TextureHandle>>>,
     http: reqwest::blocking::Client,
+    cdn: &'static str,
 }
 
 static SET: OnceLock<Set> = OnceLock::new();
 
 pub fn load(http: reqwest::blocking::Client) {
+    load_from(http, CDN);
+}
+
+/// As `load`, with Google's emoji (Android's own look) in place of Apple's.
+pub fn load_google(http: reqwest::blocking::Client) {
+    load_from(http, CDN_GOOGLE);
+}
+
+fn load_from(http: reqwest::blocking::Client, cdn: &'static str) {
     let mut files = HashMap::new();
     let mut longest = 1;
-    for line in include_str!("../assets/emoji_map.txt").lines() {
+    for line in include_str!("../../../assets/emoji_map.txt").lines() {
         if let Some((k, f)) = line.split_once(' ') {
             longest = longest.max(k.split('-').count());
             files.insert(k.to_string(), f.to_string());
         }
     }
-    let _ = SET.set(Set { files, longest, tex: Mutex::new(HashMap::new()), http });
+    let _ = SET.set(Set { files, longest, tex: Mutex::new(HashMap::new()), http, cdn });
 }
 
 fn cache_dir() -> PathBuf {
@@ -54,13 +66,15 @@ fn texture(ctx: &egui::Context, set: &'static Set, file: &str) -> Option<Texture
     map.insert(file.to_string(), None);
     let (file, ctx) = (file.to_string(), ctx.clone());
     std::thread::spawn(move || {
-        let path = cache_dir().join(format!("{file}.png"));
+        // Each set in its own folder, so the desktop's Apple images aren't shown as Google's.
+        let dir = if set.cdn == CDN { cache_dir() } else { cache_dir().join("google") };
+        let path = dir.join(format!("{file}.png"));
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(_) => {
                 let get = |url: String| set.http.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).ok();
-                let Some(b) = get(format!("{CDN}/{file}.png")).or_else(|| get(format!("{TWEMOJI}/{}.png", twemoji_name(&file)))) else { return };
-                let _ = std::fs::create_dir_all(cache_dir());
+                let Some(b) = get(format!("{}/{file}.png", set.cdn)).or_else(|| get(format!("{TWEMOJI}/{}.png", twemoji_name(&file)))) else { return };
+                let _ = std::fs::create_dir_all(&dir);
                 let _ = std::fs::write(&path, &b);
                 b.to_vec()
             }
@@ -205,6 +219,41 @@ pub fn wrapped(ui: &mut egui::Ui, text: &str, font: FontId, color: Color32, widt
         }
     }
     resp
+}
+
+/// `text` with an em space where each emoji goes, and (char index, image) for each: lay the
+/// text out as usual, then `paint_spots` draws the emoji over their spaces.
+pub fn placeholders(text: &str) -> (String, Vec<(usize, String)>) {
+    let Some(set) = SET.get() else { return (text.to_string(), Vec::new()) };
+    let mut plain = String::new();
+    let mut spots = Vec::new();
+    for r in runs(text, set) {
+        match r {
+            Run::Text(t) => plain.push_str(&t),
+            Run::Emoji(f) => {
+                spots.push((plain.chars().count(), f));
+                plain.push('\u{2003}');
+            }
+        }
+    }
+    (plain, spots)
+}
+
+/// Draws `spots` (from `placeholders`) over `galley`, laid out at `origin` in a font of `size`.
+/// Spots cut off by an ellipsis aren't drawn.
+pub fn paint_spots(p: &Painter, origin: Pos2, galley: &egui::Galley, spots: &[(usize, String)], size: f32, color: Color32) {
+    let Some(set) = SET.get() else { return };
+    let chars: Vec<char> = galley.text().chars().collect();
+    let em = size * 1.15;
+    for (at, file) in spots {
+        if chars.get(*at) != Some(&'\u{2003}') {
+            continue;
+        }
+        let Some(t) = texture(p.ctx(), set, file) else { continue };
+        let c = galley.pos_from_cursor(egui::text::CCursor::new(*at));
+        let r = Rect::from_center_size(origin + vec2(c.left() + size / 2.0, c.center().y), vec2(em, em));
+        p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(color.a()));
+    }
 }
 
 /// How wide `text` draws (with emoji), for laying it out before painting.

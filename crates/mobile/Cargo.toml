@@ -1,0 +1,24 @@
+[package]
+name = "soundpuff-mobile"
+version = "0.1.21"
+edition = "2024"
+description = "SoundPuff for phones (Android first)"
+
+[lib]
+name = "soundpuff"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soundpuff-core = { path = "../core", default-features = false, features = ["rustls"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.37"
+anyhow = "1"
+log = "0.4"
+memmap2 = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
+android_logger = "0.14"
+jni = "0.21"

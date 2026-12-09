@@ -1,0 +1,94 @@
+//! Cover art and avatars: fetched only when a row is on screen, a few at a time, kept small.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+use egui::{ColorImage, TextureHandle, TextureOptions};
+use soundpuff_core::api::Api;
+
+/// At most this many downloads at once (phones on mobile data).
+const PARALLEL: usize = 6;
+
+#[derive(Default)]
+pub struct Art {
+    tex: HashMap<String, TextureHandle>,
+    /// A tiny blurred copy and its brightness, for the backdrop behind the pages.
+    small: HashMap<String, (Arc<ColorImage>, f32)>,
+    failed: HashSet<String>,
+    pending: HashSet<String>,
+    waiting: Vec<String>,
+}
+
+pub enum ArtMsg {
+    Done(String, Option<(ColorImage, ColorImage)>),
+}
+
+impl Art {
+    /// The picture for `url` if it's here; otherwise it's asked for (once) and None.
+    pub fn get(&mut self, url: &str) -> Option<&TextureHandle> {
+        if !self.tex.contains_key(url) && !self.failed.contains(url) && !self.pending.contains(url) && !self.waiting.iter().any(|w| w == url) {
+            self.waiting.push(url.to_string());
+        }
+        self.tex.get(url)
+    }
+
+    /// Starts what's waiting, newest first (what was just scrolled to).
+    pub fn pump(&mut self, api: &Arc<Api>, tx: &Sender<super::Msg>, ctx: &egui::Context) {
+        while self.pending.len() < PARALLEL {
+            let Some(url) = self.waiting.pop() else { break };
+            self.pending.insert(url.clone());
+            let (api, tx, ctx) = (api.clone(), tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let img = fetch(&api, &url);
+                let _ = tx.send(super::Msg::Art(ArtMsg::Done(url, img)));
+                ctx.request_repaint();
+            });
+        }
+        // What scrolled away before its turn isn't fetched.
+        if self.waiting.len() > 40 {
+            self.waiting.drain(..self.waiting.len() - 40);
+        }
+    }
+
+    /// The backdrop's copy of `url`'s picture (once it's here) and how bright it is (0..1).
+    pub fn small(&self, url: &str) -> Option<(Arc<ColorImage>, f32)> {
+        self.small.get(url).cloned()
+    }
+
+    pub fn done(&mut self, ctx: &egui::Context, msg: ArtMsg) {
+        let ArtMsg::Done(url, img) = msg;
+        self.pending.remove(&url);
+        match img {
+            Some((img, small)) => {
+                let n = small.pixels.len().max(1) as f32;
+                let luma = small.pixels.iter().map(|c| 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32).sum::<f32>() / n / 255.0;
+                self.small.insert(url.clone(), (Arc::new(small), luma));
+                let t = ctx.load_texture(format!("art:{url}"), img, TextureOptions::LINEAR);
+                self.tex.insert(url, t);
+            }
+            None => {
+                self.failed.insert(url);
+            }
+        }
+    }
+}
+
+/// How large a picture is kept (px, its longer side): a profile's header picture spans the
+/// screen and is kept sharp; covers and photos are small on screen.
+pub fn max_side(url: &str) -> u32 {
+    if url.contains("/visuals-") { 2048 } else { 300 }
+}
+
+/// The picture at `url`, at most `max_side` px across (artwork URLs ask for 300 already).
+fn fetch(api: &Api, url: &str) -> Option<(ColorImage, ColorImage)> {
+    let max = max_side(url);
+    let url = url.replace("-large.", "-t300x300.");
+    let bytes = api.http.get(&url).send().ok()?.error_for_status().ok()?.bytes().ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let img = if img.width().max(img.height()) > max { img.thumbnail(max, max) } else { img };
+    let small = image::imageops::blur(&img.thumbnail(48, 48).to_rgba8(), 2.0);
+    let rgba = img.to_rgba8();
+    let to = |b: &image::RgbaImage| ColorImage::from_rgba_unmultiplied([b.width() as usize, b.height() as usize], b.as_raw());
+    Some((to(&rgba), to(&small)))
+}

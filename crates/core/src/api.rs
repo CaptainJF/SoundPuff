@@ -187,9 +187,38 @@ pub struct Overview {
     pub following: Vec<Card>,
 }
 
+/// A search's results, every kind.
+#[derive(Clone, Debug, Default)]
+pub struct SearchAll {
+    pub tracks: Vec<Track>,
+    pub users: Vec<User>,
+    pub playlists: Vec<Card>,
+    pub albums: Vec<Card>,
+}
+
 pub struct Page {
     pub tracks: Vec<Track>,
     pub next: Option<String>,
+}
+
+/// The server refused the sign-in (its token expired or was revoked), from an error's text.
+pub fn is_unauthorized_text(e: &str) -> bool {
+    e.contains("HTTP 401")
+}
+
+/// A token whose renewal just failed, and when: tried again only after a minute, so a
+/// failed renewal isn't repeated by every request queued behind it.
+#[derive(Default)]
+pub struct RenewMemo(Option<(String, std::time::Instant)>);
+
+impl RenewMemo {
+    pub fn recent(&self, old: &str, now: std::time::Instant) -> bool {
+        self.0.as_ref().is_some_and(|(t, at)| t == old && now.saturating_duration_since(*at) < std::time::Duration::from_secs(60))
+    }
+
+    pub fn note(&mut self, old: &str, now: std::time::Instant) {
+        self.0 = Some((old.to_string(), now));
+    }
 }
 
 pub struct Api {
@@ -198,7 +227,7 @@ pub struct Api {
     /// The signed-in account's token.
     token: Mutex<Option<String>>,
     /// Held while a refused token is being renewed, so only one thread does it.
-    renewing: Mutex<()>,
+    renewing: Mutex<RenewMemo>,
     /// The library's lists, kept a few minutes: its tabs and overview share one fetch.
     lib_cache: Mutex<Option<(std::time::Instant, (Vec<Card>, Vec<Card>, Vec<Card>))>>,
 }
@@ -206,7 +235,7 @@ pub struct Api {
 impl Api {
     pub fn new() -> Result<Self> {
         let http = Client::builder().user_agent(UA).timeout(Duration::from_secs(30)).build()?;
-        Ok(Self { http, client_id: Mutex::new(None), token: Mutex::new(None), renewing: Mutex::new(()), lib_cache: Mutex::new(None) })
+        Ok(Self { http, client_id: Mutex::new(None), token: Mutex::new(None), renewing: Mutex::new(RenewMemo::default()), lib_cache: Mutex::new(None) })
     }
 
     fn fetch_client_id(&self) -> Result<String> {
@@ -326,21 +355,30 @@ impl Api {
     /// The token `old` was refused (they last a few hours): a fresh one from the sign-in's
     /// own browser profile, kept and saved. False if there's none (signed out for real).
     pub fn renew(&self, old: &str) -> bool {
-        let _one = self.renewing.lock().unwrap();
+        let mut memo = self.renewing.lock().unwrap();
         // Another thread may have renewed it while this one waited.
         if self.token.lock().unwrap().as_deref().is_some_and(|t| t != old) {
             return true;
         }
+        // Or just failed to: don't make every waiting request try again.
+        if memo.recent(old, std::time::Instant::now()) {
+            return false;
+        }
         let mut bad = old.to_string();
         for _ in 0..3 {
-            let Some(t) = crate::login::refresh(&bad) else { return false };
+            let Some(t) = crate::refresh_token(&bad) else { break };
             if self.works(&t) {
-                let _ = std::fs::write(crate::login::token_path(), &t);
+                let _ = std::fs::write(crate::token_path(), &t);
                 *self.token.lock().unwrap() = Some(t);
                 return true;
             }
+            // The same one again: asking more won't change it.
+            if t == bad {
+                break;
+            }
             bad = t;
         }
+        memo.note(old, std::time::Instant::now());
         false
     }
 
@@ -573,6 +611,29 @@ impl Api {
         Ok((hits, qs.unwrap_or_default()))
     }
 
+    /// Playlists (or albums) matching the query, as cards.
+    pub fn search_lists(&self, query: &str, albums: bool) -> Result<Vec<Card>> {
+        let kind = if albums { "albums" } else { "playlists_without_albums" };
+        let j = self.get(&format!("{API}/search/{kind}?q={}&limit=20", url_escape(query)))?;
+        Ok(j["collection"].as_array().into_iter().flatten().filter_map(parse_card).collect())
+    }
+
+    /// Everything a search shows at once: songs, people, playlists and albums.
+    pub fn search_all(&self, query: &str) -> Result<SearchAll> {
+        std::thread::scope(|sc| {
+            let users = sc.spawn(|| self.search_users(query).unwrap_or_default());
+            let lists = sc.spawn(|| self.search_lists(query, false).unwrap_or_default());
+            let albums = sc.spawn(|| self.search_lists(query, true).unwrap_or_default());
+            let tracks = self.search(query)?.tracks;
+            Ok(SearchAll {
+                tracks,
+                users: users.join().map_err(|_| anyhow!("thread"))?,
+                playlists: lists.join().map_err(|_| anyhow!("thread"))?,
+                albums: albums.join().map_err(|_| anyhow!("thread"))?,
+            })
+        })
+    }
+
     /// Accounts matching the query, those with tracks first (as uploaded).
     pub fn search_users(&self, query: &str) -> Result<Vec<User>> {
         let j = self.get(&format!("{API}/search/users?q={}&limit=20", url_escape(query)))?;
@@ -768,17 +829,20 @@ impl Api {
     }
 
     /// The library's front page, its parts fetched at once.
+    /// Playlists, lists and people played lately (the library's Recently played).
+    pub fn recent(&self) -> Result<Vec<Card>> {
+        let j = self.get(&format!("{API}/me/play-history/contexts?limit=12&linked_partitioning=1"))?;
+        Ok(j["collection"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|it| ["system_playlist", "playlist", "user"].iter().find(|k| it[**k].is_object()).and_then(|k| parse_card(&it[*k])))
+            .collect())
+    }
+
     pub fn overview(&self, user_id: u64) -> Result<Overview> {
         std::thread::scope(|sc| {
-            let recent = sc.spawn(|| -> Result<Vec<Card>> {
-                let j = self.get(&format!("{API}/me/play-history/contexts?limit=12&linked_partitioning=1"))?;
-                Ok(j["collection"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|it| ["system_playlist", "playlist", "user"].iter().find(|k| it[**k].is_object()).and_then(|k| parse_card(&it[*k])))
-                    .collect())
-            });
+            let recent = sc.spawn(|| self.recent());
             let likes = sc.spawn(|| self.likes(user_id).map(|p| p.tracks));
             let lists = sc.spawn(|| self.library_all());
             let following = sc.spawn(|| self.following(user_id, 12));

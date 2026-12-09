@@ -187,6 +187,19 @@ unsafe fn upload(gl: &glow::Context, tex: glow::Texture, img: &egui::ColorImage)
     }
 }
 
+/// How much to keep of a backdrop whose average brightness shows as `shown` (0..1), so
+/// white text stays readable over bright covers: nothing is taken below the knee, and above
+/// it the brightness eases toward a ceiling.
+pub fn readable_dim(shown: f32) -> f32 {
+    const KNEE: f32 = 0.2;
+    const CEIL: f32 = 0.3;
+    if !shown.is_finite() || shown <= KNEE {
+        return 1.0;
+    }
+    let room = CEIL - KNEE;
+    (KNEE + room * (1.0 - (-(shown - KNEE) / room).exp())) / shown
+}
+
 /// Whether the GPU couldn't build the shader (then callers paint their old backdrop).
 pub fn failed() -> bool {
     matches!(*GL.lock().unwrap(), Some(None))

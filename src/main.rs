@@ -4,10 +4,7 @@
 //! Dev hooks: SC_QUERY (first search), SC_AUTOPLAY=1 (play the first playable hit),
 //! SC_SHOT=path.png with SC_SHOT_DELAY=secs (screenshot the window, then quit).
 
-mod api;
-mod themes;
-mod backdrop;
-mod i18n;
+use soundpuff_core::{api, themes, backdrop, i18n};
 mod update;
 mod media;
 mod discord;
@@ -15,13 +12,12 @@ mod background;
 mod download;
 mod login;
 mod wallpaper;
-mod emoji;
-mod player;
-mod spatial;
+use soundpuff_core::emoji;
+use soundpuff_core::player;
 mod viz;
-mod align;
-mod icons;
-mod lyrics;
+use soundpuff_core::align;
+use soundpuff_core::icons;
+use soundpuff_core::lyrics;
 
 use crate::i18n::{tl, tlf};
 use std::collections::HashMap;
@@ -1117,15 +1113,7 @@ impl App {
 
 /// How much to keep of a backdrop that would show `shown` bright (0..1) under white text:
 /// all of it up to a knee, then eased so it never passes a ceiling. Dark covers are untouched.
-fn readable_dim(shown: f32) -> f32 {
-    const KNEE: f32 = 0.2;
-    const CEIL: f32 = 0.3;
-    if !shown.is_finite() || shown <= KNEE {
-        return 1.0;
-    }
-    let room = CEIL - KNEE;
-    (KNEE + room * (1.0 - (-(shown - KNEE) / room).exp())) / shown
-}
+use soundpuff_core::backdrop::readable_dim;
 
 impl App {
     /// Now playing's sheet: its own backdrop (moving with it), so the page under it doesn't show.
@@ -9421,47 +9409,8 @@ fn fmt_time(secs: f64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-/// "3日前" from an API time like "2026-11-28T05:36:15Z".
-fn ago(iso: &str) -> String {
-    let parse = || -> Option<i64> {
-        let (d, t) = iso.split_once('T')?;
-        let mut d = d.split('-').map(|x| x.parse::<i64>().ok());
-        let (y, m, dd) = (d.next()??, d.next()??, d.next()??);
-        let mut t = t.trim_end_matches('Z').split(':').map(|x| x.parse::<f64>().ok());
-        let (h, mi, s) = (t.next()??, t.next()??, t.next()?.unwrap_or(0.0));
-        // Days from the civil date (Howard Hinnant's algorithm).
-        let (yy, mm) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
-        let era = yy.div_euclid(400);
-        let yoe = yy - era * 400;
-        let doy = (153 * mm + 2) / 5 + dd - 1;
-        let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
-        Some(days * 86400 + (h * 3600.0 + mi * 60.0 + s) as i64)
-    };
-    let Some(then) = parse() else { return String::new() };
-    ago_secs(then)
-}
-
-/// "3日前" from a Unix time in seconds.
-fn ago_secs(then: i64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let s = (now - then).max(0);
-    match s {
-        0..60 => tl("たった今").into(),
-        60..3600 => tlf(tl("{}分前"), &[&(s / 60)]),
-        3600..86400 => tlf(tl("{}時間前"), &[&(s / 3600)]),
-        86400..2_592_000 => tlf(tl("{}日前"), &[&(s / 86400)]),
-        2_592_000..31_536_000 => tlf(tl("{}か月前"), &[&(s / 2_592_000)]),
-        _ => tlf(tl("{}年前"), &[&(s / 31_536_000)]),
-    }
-}
-
-fn fmt_count(n: u64) -> String {
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{:.1}K", n as f64 / 1e3),
-        _ => format!("{:.1}M", n as f64 / 1e6),
-    }
-}
+use soundpuff_core::{ago, ago_secs};
+use soundpuff_core::fmt_count;
 
 /// A font file mapped rather than read: only the pages of glyphs actually drawn take memory
 /// (the CJK fonts are 5–20 MB each, of which a UI touches little).
@@ -9587,9 +9536,7 @@ fn set_visuals(ctx: &egui::Context) {
 }
 
 /// Where things are kept between runs: the client_id, artwork, emoji.
-pub fn cache_root() -> std::path::PathBuf {
-    data_base().join("soundcloud-rs")
-}
+pub use soundpuff_core::cache_root;
 
 /// Where a running SoundPuff listens for soundpuff:// links handed over by a second start.
 const LINK_PORT: u16 = 47391;
@@ -9619,6 +9566,7 @@ fn register_link_scheme() {
 fn register_link_scheme() {}
 
 fn main() -> eframe::Result {
+    soundpuff_core::set_token_refresher(login::refresh);
     // The sign-in window runs as its own process.
     let args: Vec<String> = std::env::args().collect();
     // A soundpuff:// link while SoundPuff is already open: hand it over and stop here.
@@ -9951,15 +9899,7 @@ fn win_fullscreen(_hwnd: isize, _on: bool) -> bool {
 }
 
 /// Where per-user app data goes: %LOCALAPPDATA% on Windows, Application Support on a Mac.
-pub fn data_base() -> std::path::PathBuf {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library/Application Support"));
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let base = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")));
-    base.unwrap_or_else(std::env::temp_dir)
-}
+pub use soundpuff_core::data_base;
 
 /// Opens `url` (or a file or folder) with the system: the default browser for a link.
 fn browse(url: impl AsRef<std::ffi::OsStr>) {

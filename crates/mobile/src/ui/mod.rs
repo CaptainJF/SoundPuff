@@ -1,0 +1,813 @@
+//! The phone app's screens: bottom tabs (Home, Search, Library), a mini player above them,
+//! and the full player over everything.
+
+pub mod art;
+pub mod nav;
+mod player_view;
+pub use player_view::lyric_scroll_target;
+mod screens;
+pub mod style;
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
+
+use egui::{Color32, Pos2, Rect, Sense, Vec2, pos2, vec2};
+use soundpuff_core::api::{Api, Card, Comment, FeedItem, Playlist, Shelf, Tab, Target, Track, User};
+use soundpuff_core::i18n::tl;
+use soundpuff_core::lyrics::Lyrics;
+use soundpuff_core::queue::Repeat;
+use soundpuff_core::themes;
+
+use crate::platform;
+use crate::playback::{self, Playback};
+use nav::{Nav, Screen};
+use style::*;
+
+/// Something loading in the background, and how it went.
+pub enum Load<T> {
+    Idle,
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+impl<T> Load<T> {
+    pub fn ready(&self) -> Option<&T> {
+        match self {
+            Load::Ready(t) => Some(t),
+            _ => None,
+        }
+    }
+    pub fn idle(&self) -> bool {
+        matches!(self, Load::Idle)
+    }
+}
+
+/// What the background threads send back.
+pub enum Msg {
+    Art(art::ArtMsg),
+    Home(Result<Vec<Shelf>, String>),
+    Search(u64, Result<soundpuff_core::api::SearchAll, String>),
+    List(usize, Result<Vec<Track>, String>),
+    Me(Result<User, String>),
+    Likes(Result<Vec<Track>, String>),
+    Playlists(Result<Vec<Playlist>, String>),
+    Following(Result<Vec<Card>, String>),
+    History(Result<Vec<Track>, String>),
+    Lyrics(u64, Vec<Lyrics>),
+    Comments(u64, Result<Vec<Comment>, String>),
+    Liked(Result<Vec<u64>, String>),
+    Feed(Result<Vec<FeedItem>, String>),
+    Recent(Result<Vec<Card>, String>),
+    Discover(Result<Vec<Track>, String>),
+    UserFull(usize, Result<User, String>),
+    UserTracks(usize, Result<Vec<Track>, String>),
+    UserLists(usize, Result<Vec<Playlist>, String>),
+    UserPeople(usize, Result<Vec<Card>, String>),
+}
+
+/// A list of tracks opened from a card, a playlist or a person.
+/// The playing song's state, copied for one frame.
+pub struct Snap {
+    pub track: Option<Track>,
+    pub pos: f64,
+    pub paused: bool,
+    pub loading: bool,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+}
+
+/// Someone's profile, as opened: who, the tab showing, and what each tab has loaded.
+pub struct UserPage {
+    pub user: User,
+    pub tab: Tab,
+    pub tracks: Load<Vec<Track>>,
+    pub playlists: Load<Vec<Playlist>>,
+    pub people: Load<Vec<Card>>,
+}
+
+pub struct ListPage {
+    pub title: String,
+    pub tracks: Load<Vec<Track>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum NpTab {
+    Art,
+    Lyrics,
+    Comments,
+    Queue,
+    About,
+}
+
+pub struct App {
+    pub api: Arc<Api>,
+    pub pb: playback::Shared,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    pub nav: Nav,
+    pub art: art::Art,
+    pub home: Load<Vec<Shelf>>,
+    pub search_q: String,
+    search_gen: u64,
+    pub search: Load<soundpuff_core::api::SearchAll>,
+    /// Search's tabs: All, Tracks, Profiles, Playlists, Albums.
+    pub search_tab: usize,
+    pub lists: Vec<ListPage>,
+    pub users: Vec<UserPage>,
+    /// The Feed's top switch: 0 Discover, 1 Following.
+    pub feed_mode: usize,
+    pub discover: Load<Vec<Track>>,
+    /// Which Discover card is showing, and how far it's been dragged.
+    pub discover_at: usize,
+    pub discover_drag: f32,
+    /// The song whose "add to playlist" sheet is open.
+    pub add_pick: Option<Track>,
+    /// The backdrop's cover, the one before it (fading out) and when the change began.
+    pub bg_url: Option<String>,
+    pub bg_prev: Option<String>,
+    pub bg_fade: f64,
+    pub me: Load<User>,
+    pub likes: Load<Vec<Track>>,
+    pub playlists: Load<Vec<Playlist>>,
+    pub following: Load<Vec<Card>>,
+    pub history: Load<Vec<Track>>,
+    pub feed: Load<Vec<FeedItem>>,
+    pub recent: Load<Vec<Card>>,
+    pub liked: std::collections::HashSet<u64>,
+    pub lib_tab: usize,
+    pub error: Option<(String, Instant)>,
+    pub lyrics: Option<(u64, Load<Vec<Lyrics>>)>,
+    /// The lyrics were scrolled by hand: they stop following the song until "back to now".
+    pub lyr_free: bool,
+    /// Where the following lyrics are scrolled to (eased toward the current line).
+    pub lyr_pos: Option<f32>,
+    /// How far the player has been pulled down (to put it away).
+    pub np_drag: f32,
+    pub comments: Option<(u64, Load<Vec<Comment>>)>,
+    pub np_tab: NpTab,
+    /// Settings page: the language picked.
+    pub lang: soundpuff_core::i18n::Lang,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        style::fonts(&cc.egui_ctx);
+        #[cfg(target_os = "android")]
+        platform::android::set_ctx(&cc.egui_ctx);
+        let settings = platform::Settings::load();
+        themes::set(settings.theme.min(themes::ALL.len() - 1));
+        soundpuff_core::i18n::set(settings.lang);
+        style::visuals(&cc.egui_ctx);
+        // A refused token (they last a few hours) is renewed through the sign-in's cookies.
+        soundpuff_core::set_token_refresher(platform::refresh_token);
+        let api = Arc::new(Api::new().expect("http client"));
+        // Colour emoji as Android draws them (Google's), shown as pictures over the text.
+        soundpuff_core::emoji::load_google(api.http.clone());
+        let token = std::fs::read_to_string(soundpuff_core::token_path()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        api.set_token(token);
+        let (tx, rx) = channel();
+        let pb = Playback::start(api.clone());
+        playback::lock(&pb).set_repaint(&cc.egui_ctx);
+        let mut app = Self {
+            api,
+            pb,
+            tx,
+            rx,
+            nav: Nav::default(),
+            art: art::Art::default(),
+            home: Load::Idle,
+            search_q: String::new(),
+            search_gen: 0,
+            search: Load::Idle,
+            search_tab: 0,
+            lists: Vec::new(),
+            users: Vec::new(),
+            feed_mode: 1,
+            discover: Load::Idle,
+            discover_at: 0,
+            discover_drag: 0.0,
+            add_pick: None,
+            bg_url: None,
+            bg_prev: None,
+            bg_fade: 0.0,
+            me: Load::Idle,
+            likes: Load::Idle,
+            playlists: Load::Idle,
+            following: Load::Idle,
+            history: Load::Idle,
+            feed: Load::Idle,
+            recent: Load::Idle,
+            liked: Default::default(),
+            lib_tab: 0,
+            error: None,
+            lyrics: None,
+            lyr_free: false,
+            lyr_pos: None,
+            np_drag: 0.0,
+            comments: None,
+            np_tab: NpTab::Art,
+            lang: settings.lang,
+        };
+        app.load_home(&cc.egui_ctx);
+        if app.signed_in() {
+            app.load_me(&cc.egui_ctx);
+        }
+        app
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.api.token().is_some()
+    }
+
+    /// Runs `f` on a thread and hands its result to `wrap` as a message.
+    pub fn spawn<T: Send + 'static>(&self, ctx: &egui::Context, f: impl FnOnce(&Api) -> anyhow::Result<T> + Send + 'static, wrap: impl FnOnce(Result<T, String>) -> Msg + Send + 'static) {
+        let (api, tx, ctx) = (self.api.clone(), self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = f(&api).map_err(|e| e.to_string());
+            let _ = tx.send(wrap(r));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn load_home(&mut self, ctx: &egui::Context) {
+        self.home = Load::Loading;
+        self.spawn(ctx, |a| a.home(), Msg::Home);
+    }
+
+    pub fn run_search(&mut self, ctx: &egui::Context) {
+        let q = self.search_q.trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        self.search_gen += 1;
+        let g = self.search_gen;
+        self.search = Load::Loading;
+        self.spawn(ctx, move |a| a.search_all(&q), move |r| Msg::Search(g, r));
+    }
+
+    pub fn load_me(&mut self, ctx: &egui::Context) {
+        self.me = Load::Loading;
+        self.spawn(ctx, |a| a.me(), Msg::Me);
+    }
+
+    /// The library's lists for the signed-in account (once its id is known).
+    pub fn load_library(&mut self, ctx: &egui::Context) {
+        let Some(me) = self.me.ready().map(|u| u.id) else { return };
+        self.likes = Load::Loading;
+        self.playlists = Load::Loading;
+        self.following = Load::Loading;
+        self.history = Load::Loading;
+        self.spawn(ctx, move |a| a.likes(me).map(|p| p.tracks), Msg::Likes);
+        self.spawn(ctx, |a| a.my_playlists(), Msg::Playlists);
+        self.spawn(ctx, move |a| a.following(me, 200), Msg::Following);
+        self.spawn(ctx, |a| a.history(), Msg::History);
+        self.spawn(ctx, |a| a.liked_reposted().map(|(l, _)| l), Msg::Liked);
+        self.recent = Load::Loading;
+        self.spawn(ctx, |a| a.recent(), Msg::Recent);
+    }
+
+    pub fn load_feed(&mut self, ctx: &egui::Context) {
+        self.feed = Load::Loading;
+        self.spawn(ctx, |a| a.feed(None).map(|(f, _)| f), Msg::Feed);
+    }
+
+    /// Opens a list of tracks (a card or a playlist) as a page of its own.
+    pub fn open_list(&mut self, ctx: &egui::Context, title: String, target: Target) {
+        if let Target::User(u) = target {
+            return self.open_user(ctx, u);
+        }
+        let i = self.lists.len();
+        self.lists.push(ListPage { title, tracks: Load::Loading });
+        self.spawn(ctx, move |a| a.card_tracks(&target), move |r| Msg::List(i, r));
+        self.nav.push(Screen::List(i));
+    }
+
+    pub fn open_user(&mut self, ctx: &egui::Context, u: User) {
+        let i = self.users.len();
+        let id = u.id;
+        self.users.push(UserPage { user: u, tab: Tab::Top, tracks: Load::Idle, playlists: Load::Idle, people: Load::Idle });
+        // The rest of them (banner, counts, bio): the card only had the name and picture.
+        self.spawn(ctx, move |a| a.user(id), move |r| Msg::UserFull(i, r));
+        self.user_tab(ctx, i, Tab::Top);
+        self.nav.push(Screen::User(i as u64));
+    }
+
+    /// Shows tab `tab` of profile `i`, loading it the first time.
+    pub fn user_tab(&mut self, ctx: &egui::Context, i: usize, tab: Tab) {
+        let Some(p) = self.users.get_mut(i) else { return };
+        let id = p.user.id;
+        let switched = p.tab != tab;
+        p.tab = tab;
+        match tab {
+            Tab::Top | Tab::Tracks | Tab::Reposts => {
+                if switched || p.tracks.idle() {
+                    p.tracks = Load::Loading;
+                    self.spawn(ctx, move |a| a.user_tab(id, tab).map(|p| p.tracks), move |r| Msg::UserTracks(i, r));
+                }
+            }
+            Tab::Playlists => {
+                if p.playlists.idle() {
+                    p.playlists = Load::Loading;
+                    self.spawn(ctx, move |a| a.user_playlists(id), move |r| Msg::UserLists(i, r));
+                }
+            }
+            Tab::Followers | Tab::Following => {
+                if switched || p.people.idle() {
+                    p.people = Load::Loading;
+                    let f = tab == Tab::Followers;
+                    self.spawn(ctx, move |a| if f { a.followers(id, 60) } else { a.following(id, 60) }, move |r| Msg::UserPeople(i, r));
+                }
+            }
+            Tab::About => {}
+        }
+    }
+
+    /// Discover: tracks from SoundCloud's own picks for this account (the home page's
+    /// generated lists), a card at a time.
+    pub fn load_discover(&mut self, ctx: &egui::Context) {
+        self.discover = Load::Loading;
+        self.discover_at = 0;
+        self.spawn(
+            ctx,
+            |a| {
+                let targets: Vec<Target> = a.home()?.into_iter().flat_map(|s| s.items).map(|c| c.target).filter(|t| matches!(t, Target::System(_) | Target::SystemUrn(_))).take(4).collect();
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::new();
+                for t in &targets {
+                    for tr in a.card_tracks(t).unwrap_or_default() {
+                        if seen.insert(tr.id) {
+                            out.push(tr);
+                        }
+                    }
+                }
+                Ok(out.into_iter().take(60).collect())
+            },
+            Msg::Discover,
+        );
+    }
+
+    /// What's playing, for the screens (a copy: the playback thread keeps the original).
+    pub fn snap(&self) -> Snap {
+        let pb = playback::lock(&self.pb);
+        Snap {
+            track: pb.queue.current().cloned(),
+            pos: pb.position(),
+            paused: pb.paused || pb.song.is_none(),
+            loading: pb.loading.is_some(),
+            shuffle: pb.queue.shuffle(),
+            repeat: pb.queue.repeat(),
+        }
+    }
+
+    /// Plays `tracks` from `start` as the new queue.
+    pub fn play_list(&mut self, _ctx: &egui::Context, tracks: Vec<Track>, start: usize) {
+        playback::lock(&self.pb).play_list(tracks, start);
+    }
+
+    pub fn toggle_pause(&mut self) {
+        let mut pb = playback::lock(&self.pb);
+        let p = !pb.paused;
+        pb.set_paused(p);
+    }
+
+    pub fn next(&mut self, _ctx: &egui::Context) {
+        playback::lock(&self.pb).next();
+    }
+
+    pub fn prev(&mut self, _ctx: &egui::Context) {
+        playback::lock(&self.pb).prev();
+    }
+
+    pub fn seek(&mut self, secs: f64) {
+        playback::lock(&self.pb).seek(secs);
+    }
+
+    pub fn toggle_shuffle(&mut self) {
+        playback::lock(&self.pb).queue.toggle_shuffle();
+    }
+
+    pub fn cycle_repeat(&mut self) {
+        playback::lock(&self.pb).queue.cycle_repeat();
+    }
+
+    /// Loads what the full player's open tab shows, for the playing song.
+    pub fn want_np_tab(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.snap().track else { return };
+        match self.np_tab {
+            NpTab::Art | NpTab::Queue | NpTab::About => {}
+            NpTab::Lyrics => {
+                if self.lyrics.as_ref().is_none_or(|(id, _)| *id != t.id) {
+                    self.lyrics = Some((t.id, Load::Loading));
+                    self.lyr_free = false;
+                    let (api, tx, ctx2) = (self.api.clone(), self.tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let l = soundpuff_core::lyrics::fetch(&api.http, t.id, &t.artist, &t.title, t.duration_ms as f64 / 1000.0);
+                        let _ = tx.send(Msg::Lyrics(t.id, l));
+                        ctx2.request_repaint();
+                    });
+                }
+            }
+            NpTab::Comments => {
+                if self.comments.as_ref().is_none_or(|(id, _)| *id != t.id) {
+                    self.comments = Some((t.id, Load::Loading));
+                    let id = t.id;
+                    self.spawn(ctx, move |a| a.comments(id, None).map(|(c, _)| c), move |r| Msg::Comments(id, r));
+                }
+            }
+        }
+    }
+
+    pub fn toggle_like(&mut self, ctx: &egui::Context, track: u64) {
+        let Some(me) = self.me.ready().map(|u| u.id) else { return };
+        let on = !self.liked.contains(&track);
+        if on {
+            self.liked.insert(track);
+        } else {
+            self.liked.remove(&track);
+        }
+        self.spawn(ctx, move |a| a.set_like(me, track, on), |r| match r {
+            Ok(()) => Msg::Liked(Err(String::new())),
+            Err(e) => Msg::Liked(Err(e)),
+        });
+    }
+
+    pub fn show_error(&mut self, e: impl Into<String>) {
+        let e = e.into();
+        if !e.is_empty() {
+            log::warn!("{e}");
+            self.error = Some((e, Instant::now()));
+        }
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Art(a) => self.art.done(ctx, a),
+                Msg::Home(r) => self.home = into_load(r),
+                Msg::Search(g, r) => {
+                    if g == self.search_gen {
+                        self.search = into_load(r);
+                    }
+                }
+                Msg::List(i, r) => {
+                    if let Some(l) = self.lists.get_mut(i) {
+                        l.tracks = into_load(r);
+                    }
+                }
+                Msg::Me(r) => {
+                    let unauthorized = r.as_ref().err().is_some_and(|e| soundpuff_core::api::is_unauthorized_text(e));
+                    self.me = into_load(r);
+                    playback::lock(&self.pb).user = self.me.ready().map(|u| u.id);
+                    if unauthorized {
+                        // Expired and not renewed: forget the token but keep the site's sign-in,
+                        // so signing in again takes one tap, not the password.
+                        self.sign_out_keeping_site();
+                    } else {
+                        self.load_library(ctx);
+                    }
+                }
+                Msg::Likes(r) => self.likes = into_load(r),
+                Msg::Playlists(r) => self.playlists = into_load(r),
+                Msg::Following(r) => self.following = into_load(r),
+                Msg::History(r) => self.history = into_load(r),
+                Msg::Feed(r) => self.feed = into_load(r),
+                Msg::Recent(r) => self.recent = into_load(r),
+                Msg::Discover(r) => self.discover = into_load(r),
+                Msg::UserFull(i, r) => {
+                    if let (Some(p), Ok(u)) = (self.users.get_mut(i), r) {
+                        p.user = u;
+                    }
+                }
+                Msg::UserTracks(i, r) => {
+                    if let Some(p) = self.users.get_mut(i) {
+                        p.tracks = into_load(r);
+                    }
+                }
+                Msg::UserLists(i, r) => {
+                    if let Some(p) = self.users.get_mut(i) {
+                        p.playlists = into_load(r);
+                    }
+                }
+                Msg::UserPeople(i, r) => {
+                    if let Some(p) = self.users.get_mut(i) {
+                        p.people = into_load(r);
+                    }
+                }
+                Msg::Liked(r) => match r {
+                    Ok(ids) => self.liked = ids.into_iter().collect(),
+                    Err(e) => self.show_error(e),
+                },
+                Msg::Lyrics(id, l) => {
+                    if let Some((lid, slot)) = &mut self.lyrics {
+                        if *lid == id {
+                            *slot = Load::Ready(l);
+                        }
+                    }
+                }
+                Msg::Comments(id, r) => {
+                    if let Some((cid, slot)) = &mut self.comments {
+                        if *cid == id {
+                            *slot = into_load(r);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Signs out, here and on the site (the user asked to).
+    pub fn sign_out(&mut self) {
+        platform::clear_login();
+        self.sign_out_keeping_site();
+    }
+
+    /// Forgets the token only; the site's own sign-in (its cookies) stays.
+    pub fn sign_out_keeping_site(&mut self) {
+        let _ = std::fs::remove_file(soundpuff_core::token_path());
+        self.api.set_token(None);
+        self.me = Load::Idle;
+        self.likes = Load::Idle;
+        self.playlists = Load::Idle;
+        self.following = Load::Idle;
+        self.history = Load::Idle;
+        self.feed = Load::Idle;
+        self.recent = Load::Idle;
+        self.discover = Load::Idle;
+        self.liked.clear();
+        // And everyone's again once signed out.
+        self.home = Load::Idle;
+    }
+
+    /// A token from the sign-in screen.
+    pub fn signed_in_with(&mut self, ctx: &egui::Context, token: String) {
+        let _ = std::fs::create_dir_all(soundpuff_core::cache_root());
+        let _ = std::fs::write(soundpuff_core::token_path(), &token);
+        self.api.set_token(Some(token));
+        self.load_me(ctx);
+        // Home is the account's own once signed in, and so are the Feed's two halves.
+        self.load_home(ctx);
+        self.feed = Load::Idle;
+        self.discover = Load::Idle;
+    }
+
+    /// What the system tells the app: media buttons, the sign-in's result, typed text.
+    fn platform_events(&mut self, ctx: &egui::Context) {
+        for e in platform::take_events() {
+            match e {
+                platform::Event::Login(t) => self.signed_in_with(ctx, t),
+                platform::Event::Text(t) => {
+                    self.search_q = t;
+                    self.nav.tab(Screen::Search);
+                    self.run_search(ctx);
+                }
+            }
+        }
+    }
+}
+
+fn into_load<T>(r: Result<T, String>) -> Load<T> {
+    match r {
+        Ok(t) => Load::Ready(t),
+        Err(e) => Load::Failed(e),
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.receive(&ctx);
+        self.platform_events(&ctx);
+        let notice = playback::lock(&self.pb).notice.take();
+        if let Some(n) = notice {
+            self.show_error(n);
+        }
+        let snap = self.snap();
+        // A new song while lyrics or comments are open: theirs.
+        let shown = match self.np_tab {
+            NpTab::Art => None,
+            NpTab::Lyrics => self.lyrics.as_ref().map(|(id, _)| *id),
+            NpTab::Comments => self.comments.as_ref().map(|(id, _)| *id),
+            NpTab::Queue | NpTab::About => snap.track.as_ref().map(|t| t.id),
+        };
+        if self.np_tab != NpTab::Art && snap.track.as_ref().is_some_and(|t| Some(t.id) != shown) {
+            self.want_np_tab(&ctx);
+        }
+        // The system Back button: closes the sheet first, then walks the screens back.
+        if ctx.input(|i| i.key_pressed(egui::Key::BrowserBack) || i.key_pressed(egui::Key::Escape)) {
+            if self.add_pick.is_some() {
+                self.add_pick = None;
+            } else if !self.nav.back() {
+                platform::move_to_back();
+            }
+        }
+
+        let full = ui.max_rect();
+        let safe = platform::safe_area(&ctx, full);
+        let t = themes::current();
+        ui.painter().rect_filled(full, 0.0, rgb(t.bg));
+        themes::paint_wash(t, ui.painter(), full);
+        self.paint_backdrop(ui, frame, full, false);
+
+        // Bottom: tabs, and the mini player above them.
+        let tabs_h = TAB_H;
+        let tabs = Rect::from_min_max(pos2(safe.left(), safe.bottom() - tabs_h), safe.right_bottom());
+        let mini = if snap.track.is_some() { Some(Rect::from_min_max(pos2(safe.left() + 8.0, tabs.top() - MINI_H - 6.0), pos2(safe.right() - 8.0, tabs.top() - 6.0))) } else { None };
+        let page = Rect::from_min_max(safe.min, pos2(safe.right(), mini.map_or(tabs.top(), |m| m.top() - 4.0)));
+
+        let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
+        page_ui.set_clip_rect(page);
+        screens::page(self, &mut page_ui);
+
+        if let Some(m) = mini {
+            player_view::mini(self, ui, m);
+        }
+        self.tab_bar(ui, tabs, full);
+
+        if self.nav.player_open() {
+            player_view::full(self, ui, frame, full, safe);
+        }
+        // The search field (a real Android one) goes when the search screen isn't showing.
+        platform::end_frame(self.nav.player_open() || self.add_pick.is_some());
+        if self.add_pick.is_some() {
+            self.add_sheet(ui, full, safe);
+        }
+        self.toast(ui, safe);
+        self.art.pump(&self.api, &self.tx, &ctx);
+        // The seek bar and lyrics move while playing.
+        if !snap.paused || snap.loading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(if self.nav.player_open() { 33 } else { 250 }));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        platform::stop_service();
+    }
+}
+
+impl App {
+    /// The playing song's cover behind the pages (flowing, for themes that flow), veiled by the
+    /// theme and darker still for bright covers.
+    pub fn paint_backdrop(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame, r: Rect, now_playing: bool) {
+        let t = themes::current();
+        let veil = if now_playing { t.np_cover } else { t.cover };
+        let (Some(veil), Some(track)) = (veil, self.snap().track) else { return };
+        let Some(url) = track.artwork.clone() else { return };
+        let tex = self.art.get(&url).cloned();
+        let Some((small, luma)) = self.art.small(&url) else { return };
+        let now = ui.ctx().input(|i| i.time);
+        // A new song: the old cover fades out over 1.2 s (as on the desktop).
+        if self.bg_url.as_deref() != Some(url.as_str()) {
+            self.bg_prev = self.bg_url.take();
+            self.bg_url = Some(url.clone());
+            self.bg_fade = now;
+        }
+        let fade = (((now - self.bg_fade) / 1.2) as f32).clamp(0.0, 1.0);
+        let fade = fade * fade * (3.0 - 2.0 * fade);
+        let prev = if fade < 1.0 { self.bg_prev.as_deref().and_then(|u| self.art.small(u)) } else { None };
+        let luma = match &prev {
+            Some((_, pl)) => pl + (luma - pl) * fade,
+            None => luma,
+        };
+        if fade < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let keep = (1.0 - veil as f32 / 255.0) * soundpuff_core::backdrop::readable_dim(luma * (1.0 - veil as f32 / 255.0));
+        let p = ui.painter_at(r);
+        let time = now as f32;
+        if t.flow && !soundpuff_core::backdrop::failed() {
+            soundpuff_core::backdrop::paint(&p, r, soundpuff_core::backdrop::Frame { cur: small, prev: prev.map(|(i, _)| i), blend: if fade < 1.0 { fade } else { 1.0 }, time, zoom: 1.0, dim: keep });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            return;
+        }
+        let side = r.width().max(r.height()) * 1.3;
+        let full_uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let at = Rect::from_center_size(r.center(), vec2(side, side));
+        if fade < 1.0 {
+            if let Some(pt) = self.bg_prev.clone().and_then(|u| self.art.get(&u).cloned()) {
+                p.image(pt.id(), at, full_uv, Color32::WHITE);
+            }
+        }
+        let Some(tex) = tex else { return };
+        p.image(tex.id(), at, full_uv, Color32::from_white_alpha((255.0 * fade) as u8));
+        let (br, bg, bb) = t.bg;
+        p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(br, bg, bb, (255.0 * (1.0 - keep)) as u8));
+    }
+
+    /// The tabs along the bottom: icon over label; the open one white (its icon filled where
+    /// there's a filled one), the rest dimmed.
+    fn tab_bar(&mut self, ui: &mut egui::Ui, r: Rect, full: Rect) {
+        use soundpuff_core::icons as ic;
+        let t = themes::current();
+        // The bar runs under the system's gesture area too.
+        let under = Rect::from_min_max(r.min, pos2(r.right(), full.bottom()));
+        ui.painter().rect_filled(under, 0.0, rgb(t.menu).gamma_multiply(0.97));
+        let items = [
+            (Screen::Home, tl("ホーム"), ic::HOME, ic::HOME_FILL),
+            (Screen::Feed, tl("フィード"), ic::FEED, ic::FEED),
+            (Screen::Search, tl("検索"), ic::SEARCH, ic::SEARCH),
+            (Screen::Library, tl("ライブラリ"), ic::LIBRARY, ic::LIBRARY),
+        ];
+        let w = r.width() / items.len() as f32;
+        for (k, (s, label, icon, icon_on)) in items.into_iter().enumerate() {
+            let cell = Rect::from_min_size(pos2(r.left() + w * k as f32, r.top()), vec2(w, r.height()));
+            let resp = ui.interact(cell, egui::Id::new(("tab", k)), Sense::click());
+            let on = self.nav.root() == &s && !self.nav.player_open();
+            let col = if on { text() } else { dim() };
+            ic::paint(ui.painter(), if on { icon_on } else { icon }, cell.center() - vec2(0.0, 8.0), 24.0, col);
+            ui.painter().text(cell.center() + vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), col);
+            if resp.clicked() {
+                if s == Screen::Feed && self.feed.idle() {
+                    self.load_feed(ui.ctx());
+                }
+                self.nav.tab(s);
+            }
+        }
+    }
+
+    /// Plays `t` (if it isn't already) and opens the player on its comments.
+    pub fn open_comments(&mut self, ctx: &egui::Context, list: &[Track], k: usize) {
+        if self.snap().track.map(|c| c.id) != list.get(k).map(|t| t.id) {
+            self.play_list(ctx, list.to_vec(), k);
+        }
+        self.np_tab = NpTab::Comments;
+        self.want_np_tab(ctx);
+        self.nav.open_player();
+    }
+
+    /// Opens the "add to playlist" sheet for `t` (loading the playlists if need be).
+    pub fn open_add(&mut self, ctx: &egui::Context, t: Track) {
+        if self.playlists.idle() {
+            self.playlists = Load::Loading;
+            self.spawn(ctx, |a| a.my_playlists(), Msg::Playlists);
+        }
+        self.add_pick = Some(t);
+    }
+
+    /// The sheet from the bottom listing the account's playlists; tapping one adds the song.
+    fn add_sheet(&mut self, ui: &mut egui::Ui, full: Rect, safe: Rect) {
+        let ctx = ui.ctx().clone();
+        let Some(t) = self.add_pick.clone() else { return };
+        let th = themes::current();
+        ui.painter().rect_filled(full, 0.0, egui::Color32::from_black_alpha(140));
+        let h = (safe.height() * 0.6).max(240.0);
+        let sheet = Rect::from_min_max(pos2(full.left(), full.bottom() - h), full.max);
+        let outside = ui.interact(full, egui::Id::new("add-scrim"), Sense::click());
+        ui.painter().rect_filled(sheet, egui::CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }, rgb(th.menu));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sheet.shrink2(vec2(0.0, 12.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.label(egui::RichText::new(tl("プレイリストに追加")).font(style::bold(18.0)).color(rgb(th.text)));
+        });
+        child.add_space(8.0);
+        let mut chosen = None;
+        match &self.playlists {
+            Load::Ready(ls) => {
+                let ls = ls.clone();
+                egui::ScrollArea::vertical().id_salt("add-lists").show(&mut child, |ui| {
+                    for p in &ls {
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+                        let pic = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 6.0), vec2(44.0, 44.0));
+                        screens::cover(self, ui, pic, p.artwork.as_deref(), 6.0);
+                        ui.painter().text(pos2(pic.right() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, &p.title, egui::FontId::proportional(15.0), rgb(th.text));
+                        if resp.clicked() {
+                            chosen = Some((p.id, p.title.clone()));
+                        }
+                    }
+                    if ls.is_empty() {
+                        ui.label(tl("プレイリストがありません"));
+                    }
+                });
+            }
+            Load::Failed(e) => {
+                child.label(e.as_str());
+            }
+            _ => {
+                child.vertical_centered(|ui| ui.spinner());
+            }
+        }
+        if let Some((pid, title)) = chosen {
+            let tid = t.id;
+            self.spawn(&ctx, move |a| a.add_to_playlist(pid, tid), |r| Msg::Liked(Err(r.err().unwrap_or_default())));
+            self.error = Some((soundpuff_core::i18n::tlf(tl("「{}」に追加しました"), &[&title]), Instant::now()));
+            self.add_pick = None;
+        } else if outside.clicked() && !sheet.contains(outside.interact_pointer_pos().unwrap_or_default()) {
+            self.add_pick = None;
+        }
+    }
+
+    fn toast(&mut self, ui: &mut egui::Ui, safe: Rect) {
+        let Some((msg, at)) = &self.error else { return };
+        if at.elapsed().as_secs() > 4 {
+            self.error = None;
+            return;
+        }
+        let t = themes::current();
+        let galley = ui.painter().layout(msg.clone(), egui::FontId::proportional(14.0), rgb(t.text), safe.width() - 64.0);
+        let r = Rect::from_center_size(pos2(safe.center().x, safe.top() + 40.0), galley.size() + Vec2::splat(24.0));
+        ui.painter().rect_filled(r, 12.0, rgb(t.menu));
+        ui.painter().galley(r.min + Vec2::splat(12.0), galley, rgb(t.text));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}

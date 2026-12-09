@@ -4,7 +4,11 @@ version = "0.1.21"
 edition = "2024"
 description = "Native SoundCloud desktop client (prototype, no login)"
 
+[workspace]
+members = [".", "crates/core", "crates/mobile"]
+
 [dependencies]
+soundpuff-core = { path = "crates/core" }
 anyhow = "1"
 regex = "1"
 serde_json = "1"

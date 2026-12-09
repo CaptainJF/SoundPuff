@@ -89,6 +89,4 @@ pub fn refresh(old: &str) -> Option<String> {
 }
 
 /// Where the signed-in token is kept between runs.
-pub fn token_path() -> PathBuf {
-    crate::cache_root().join("token.txt")
-}
+pub use soundpuff_core::token_path;
