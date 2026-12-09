@@ -80,8 +80,8 @@ fn home(app: &mut App, ui: &mut Ui) {
     if app.home.idle() {
         app.load_home(&ctx);
     }
-    if app.signed_in() && app.likes.idle() && app.me.ready().is_some() {
-        app.load_library(&ctx);
+    if app.signed_in() && app.me.ready().is_some() {
+        app.load_home_extras(&ctx);
     }
     vscroll(ui.ctx()).id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
         if app.signed_in() {
@@ -273,7 +273,11 @@ fn likes_banner(app: &mut App, ui: &mut Ui) {
     let shuf = ui.interact(disc, ui.scope_id().with("likes-shuffle"), Sense::click());
     let body = ui.interact(r, ui.scope_id().with("likes-banner"), Sense::click());
     let tracks = app.likes.ready().cloned().unwrap_or_default();
-    if shuf.clicked() && !tracks.is_empty() {
+    if shuf.clicked() && tracks.is_empty() && !matches!(app.likes, Load::Loading) {
+        // The likes are fetched only now; they play shuffled when they come.
+        app.shuffle_likes = true;
+        app.load_lib_list(&ctx, 0);
+    } else if shuf.clicked() && !tracks.is_empty() {
         let start = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) as usize) % tracks.len();
         app.play_list(&ctx, tracks, start);
         if !app.snap().shuffle {
@@ -1113,16 +1117,16 @@ fn library(app: &mut App, ui: &mut Ui) {
     ui.add_space(6.0);
     match app.lib_tab {
         0 => {
-            if status(ui, &app.likes) {
-                app.load_library(&ctx);
+            if app.likes.idle() || status(ui, &app.likes) {
+                app.load_lib_list(&ctx, 0);
             }
             if let Some(l) = app.likes.ready().cloned() {
                 tracks(app, ui, &l, "likes");
             }
         }
         1 => {
-            if status(ui, &app.playlists) {
-                app.load_library(&ctx);
+            if app.playlists.idle() || status(ui, &app.playlists) {
+                app.load_lib_list(&ctx, 1);
             }
             if let Some(l) = app.playlists.ready().cloned() {
                 vscroll(ui.ctx()).id_salt("pls").auto_shrink([false, false]).show(ui, |ui| {
@@ -1136,8 +1140,8 @@ fn library(app: &mut App, ui: &mut Ui) {
             }
         }
         2 => {
-            if status(ui, &app.following) {
-                app.load_library(&ctx);
+            if app.following.idle() || status(ui, &app.following) {
+                app.load_lib_list(&ctx, 2);
             }
             if let Some(l) = app.following.ready().cloned() {
                 vscroll(ui.ctx()).id_salt("fol").auto_shrink([false, false]).show(ui, |ui| {
@@ -1150,8 +1154,8 @@ fn library(app: &mut App, ui: &mut Ui) {
             }
         }
         _ => {
-            if status(ui, &app.history) {
-                app.load_library(&ctx);
+            if app.history.idle() || status(ui, &app.history) {
+                app.load_lib_list(&ctx, 3);
             }
             if let Some(l) = app.history.ready().cloned() {
                 tracks(app, ui, &l, "hist");

@@ -607,6 +607,12 @@ impl Api {
         Ok((likes, reposts))
     }
 
+    /// The ids of the tracks the account liked (one request; `liked_reposted` also asks for reposts).
+    pub fn liked_ids(&self) -> Result<Vec<u64>> {
+        let j = self.get(&format!("{API}/me/track_likes/ids?limit=5000"))?;
+        Ok(j["collection"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()).collect())
+    }
+
     pub fn set_like(&self, me: u64, track: u64, on: bool) -> Result<()> {
         let m = if on { reqwest::Method::PUT } else { reqwest::Method::DELETE };
         self.send(m, &format!("{API}/users/{me}/track_likes/{track}"), None)

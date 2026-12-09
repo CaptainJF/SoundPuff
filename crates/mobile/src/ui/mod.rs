@@ -146,6 +146,10 @@ pub struct App {
     pub liked: std::collections::HashSet<u64>,
     /// A like held back by SoundCloud's bot check, sent again once its CAPTCHA is solved.
     pub captcha_retry: Option<(u64, bool)>,
+    /// The liked-ids list was asked for this session (Home's hearts).
+    pub liked_loaded: bool,
+    /// Play the likes shuffled once they arrive (the banner's Shuffle, tapped before).
+    pub shuffle_likes: bool,
     pub lib_tab: usize,
     /// Trending by genre on Home: the chip picked, and each opened genre's tracks.
     pub genre_pick: usize,
@@ -224,6 +228,8 @@ impl App {
             recent: Load::Idle,
             liked: Default::default(),
             captcha_retry: None,
+            liked_loaded: false,
+            shuffle_likes: false,
             lib_tab: 0,
             genre_pick: 0,
             genre_tracks: Default::default(),
@@ -278,20 +284,41 @@ impl App {
         self.spawn(ctx, |a| a.me(), Msg::Me);
     }
 
-    /// The library's lists for the signed-in account (once its id is known).
-    pub fn load_library(&mut self, ctx: &egui::Context) {
+    /// What Home needs once signed in: the recently played grid and which songs are liked
+    /// (for the hearts). The library's own lists wait until their tab is opened.
+    pub fn load_home_extras(&mut self, ctx: &egui::Context) {
+        if self.recent.idle() {
+            self.recent = Load::Loading;
+            self.spawn(ctx, |a| a.recent(), Msg::Recent);
+        }
+        if !self.liked_loaded {
+            self.liked_loaded = true;
+            self.spawn(ctx, |a| a.liked_ids(), Msg::Liked);
+        }
+    }
+
+    /// One of the library's lists (0 likes, 1 playlists, 2 following, 3 history), fetched when
+    /// its tab is first shown or Retry is tapped; only that one.
+    pub fn load_lib_list(&mut self, ctx: &egui::Context, k: usize) {
         let Some(me) = self.me.ready().map(|u| u.id) else { return };
-        self.likes = Load::Loading;
-        self.playlists = Load::Loading;
-        self.following = Load::Loading;
-        self.history = Load::Loading;
-        self.spawn(ctx, move |a| a.likes(me).map(|p| p.tracks), Msg::Likes);
-        self.spawn(ctx, |a| a.my_playlists(), Msg::Playlists);
-        self.spawn(ctx, move |a| a.following(me, 200), Msg::Following);
-        self.spawn(ctx, |a| a.history(), Msg::History);
-        self.spawn(ctx, |a| a.liked_reposted().map(|(l, _)| l), Msg::Liked);
-        self.recent = Load::Loading;
-        self.spawn(ctx, |a| a.recent(), Msg::Recent);
+        match k {
+            0 => {
+                self.likes = Load::Loading;
+                self.spawn(ctx, move |a| a.likes(me).map(|p| p.tracks), Msg::Likes);
+            }
+            1 => {
+                self.playlists = Load::Loading;
+                self.spawn(ctx, |a| a.my_playlists(), Msg::Playlists);
+            }
+            2 => {
+                self.following = Load::Loading;
+                self.spawn(ctx, move |a| a.following(me, 200), Msg::Following);
+            }
+            _ => {
+                self.history = Load::Loading;
+                self.spawn(ctx, |a| a.history(), Msg::History);
+            }
+        }
     }
 
     pub fn load_feed(&mut self, ctx: &egui::Context) {
@@ -508,10 +535,22 @@ impl App {
                         // so signing in again takes one tap, not the password.
                         self.sign_out_keeping_site();
                     } else {
-                        self.load_library(ctx);
+                        self.load_home_extras(ctx);
                     }
                 }
-                Msg::Likes(r) => self.likes = into_load(r),
+                Msg::Likes(r) => {
+                    self.likes = into_load(r);
+                    // The banner's Shuffle was tapped before the likes were here.
+                    if std::mem::take(&mut self.shuffle_likes) {
+                        if let Some(t) = self.likes.ready().cloned().filter(|t| !t.is_empty()) {
+                            let start = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) as usize) % t.len();
+                            self.play_list(ctx, t, start);
+                            if !self.snap().shuffle {
+                                self.toggle_shuffle();
+                            }
+                        }
+                    }
+                }
                 Msg::Playlists(r) => self.playlists = into_load(r),
                 Msg::Following(r) => self.following = into_load(r),
                 Msg::History(r) => self.history = into_load(r),
@@ -596,6 +635,7 @@ impl App {
         self.recent = Load::Idle;
         self.discover = Load::Idle;
         self.liked.clear();
+        self.liked_loaded = false;
         // And everyone's again once signed out.
         self.home = Load::Idle;
     }
