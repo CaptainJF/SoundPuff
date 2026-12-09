@@ -4414,6 +4414,8 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         // On macOS, level with the traffic lights beside it.
         #[cfg(target_os = "macos")]
         let cr = if fs { cr } else { Rect::from_center_size(pos2(cr.center().x, s.top() + TRAFFIC_LIGHTS_MID as f32), NOTCH_BUTTON) };
+        #[cfg(target_os = "macos")]
+        let level = |r: Rect| if fs { r } else { Rect::from_center_size(pos2(r.center().x - 11.0, s.top() + TRAFFIC_LIGHTS_MID as f32), NOTCH_BUTTON) };
         let close = n.interact(cr, egui::Id::unique("np-notch-close"), Sense::click());
         let h = ctx.animate_bool_with_time(close.id.with("h"), close.hovered(), 0.12);
         if fs {
@@ -4437,6 +4439,9 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
         // The ⋯ button, just inside the line (in full screen, a round one in the corner).
         let line_x = s.right() - NOTCH_PAD_EDGE - BUTTONS_W - BUTTONS_SEP;
         let dots = if fs { Rect::from_center_size(pos2(s.right() - 50.0, s.top() + 41.0), Vec2::splat(34.0)) } else { Rect::from_min_size(pos2(line_x - NOTCH_BUTTON.x, s.top() + NOTCH_TOP), NOTCH_BUTTON) };
+        // On macOS, level with the traffic lights too (and as far in from the right).
+        #[cfg(target_os = "macos")]
+        let dots = level(dots);
         // Their full width, and where the pointer brings them out, as last frame.
         let state = egui::Id::unique("np-notch-extras");
         let (full_w, near, shown) = ctx.data(|d| d.get_temp::<(f32, Rect, f32)>(state)).unwrap_or((260.0, Rect::NOTHING, 0.0));
@@ -8724,6 +8729,9 @@ fn window_chrome(ctx: &egui::Context, items_w: f32, left_notch: bool) {
         ui.set_clip_rect(s);
         let p = ui.painter().clone();
         let fill = shade((0.42 * 255.0) as u8);
+        // macOS's now playing: its buttons sit on the backdrop, level with the traffic
+        // lights, with no notch behind them.
+        let fill = if !OWN_BUTTONS && left_notch { Color32::TRANSPARENT } else { fill };
         // The body, round at the bottom left.
         p.rect_filled(body, egui::CornerRadius { sw: NOTCH_CURVE, ..Default::default() }, fill);
         // The curve into the window's top: the corner beside it less a quarter circle,
