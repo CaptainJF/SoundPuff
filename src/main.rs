@@ -1888,6 +1888,9 @@ impl App {
         let lights = traffic_lights(ui.ctx()).y;
         window_drag(ui, Rect::from_min_size(rect.min, vec2(rect.width(), 62.0 + lights)), "side-drag");
         rect.min.y += lights;
+        // A wider rail (macOS) keeps its icons in the middle.
+        let pad = (RAIL_W - RAIL_ICONS_W) / 2.0 * self.side_collapse(ui.ctx());
+        rect = rect.shrink2(vec2(pad, 0.0));
         let p = ui.painter().with_clip_rect(rect);
         // Labels fade over the first two thirds of folding (and back in late), as ytm-rs's.
         let t = self.side_collapse(ui.ctx());
@@ -8386,9 +8389,9 @@ const BUTTONS_SEP: f32 = if OWN_BUTTONS { NOTCH_SEP } else { 0.0 };
 
 /// Where the traffic lights go on macOS: from the left, apart, and the line they're
 /// centred on (the top bar's middle).
-const TRAFFIC_LIGHTS_LEFT: f64 = 20.0;
+const TRAFFIC_LIGHTS_LEFT: f64 = 14.0;
 const TRAFFIC_LIGHTS_STEP: f64 = 20.0;
-const TRAFFIC_LIGHTS_RIGHT: f32 = 20.0 + 2.0 * 20.0 + 14.0;
+const TRAFFIC_LIGHTS_RIGHT: f32 = 14.0 + 2.0 * 20.0 + 14.0;
 const TRAFFIC_LIGHTS_MID: f64 = 31.0;
 
 /// Room kept at the top left for macOS's traffic lights: (width, height). None elsewhere,
@@ -8664,7 +8667,10 @@ fn lerp_col(a: Color32, b: Color32, t: f32) -> Color32 {
 
 const SIDEBAR_W: f32 = 236.0;
 /// The sidebar folded to its icons.
-const RAIL_W: f32 = 64.0;
+/// The folded sidebar's width; on macOS wider, so the traffic lights fit above it.
+const RAIL_W: f32 = if cfg!(target_os = "macos") { 84.0 } else { RAIL_ICONS_W };
+/// What the folded sidebar's icons are laid out for (centred in a wider rail).
+const RAIL_ICONS_W: f32 = 64.0;
 /// Left and right margin of a page's content.
 const PAD: f32 = 28.0;
 
