@@ -811,19 +811,37 @@ fn more_button(app: &mut App, ui: &mut Ui, center: egui::Pos2, salt: impl std::h
 /// The one tapped, if any.
 fn underline_tabs(ui: &mut Ui, names: &[&str], cur: usize, salt: &str) -> Option<usize> {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-    let w = bar.width() / names.len().max(1) as f32;
+    // Each tab as wide as its name (and some room), the space left shared out evenly; a long
+    // name ("プロフィール") no longer runs into the next. Smaller type if even that won't fit.
+    let mut size = 15.0;
+    let widths = loop {
+        let w: Vec<f32> = names.iter().map(|n| ui.painter().layout_no_wrap(n.to_string(), bold(size), text()).size().x + 20.0).collect();
+        if w.iter().sum::<f32>() <= bar.width() || size <= 11.0 {
+            break w;
+        }
+        size -= 1.0;
+    };
+    let extra = ((bar.width() - widths.iter().sum::<f32>()) / names.len().max(1) as f32).max(0.0);
     let mut picked = None;
+    let mut x = bar.left();
+    let mut line = (bar.left(), 0.0);
     for (k, n) in names.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(bar.left() + w * k as f32, bar.top()), vec2(w, bar.height()));
+        let w = widths[k] + extra;
+        let cell = Rect::from_min_size(pos2(x, bar.top()), vec2(w, bar.height()));
         let on = cur == k;
-        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *n, if on { bold(15.0) } else { FontId::proportional(15.0) }, if on { text() } else { dim() });
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *n, if on { bold(size) } else { FontId::proportional(size) }, if on { text() } else { dim() });
         if ui.interact(cell, ui.scope_id().with((salt, k)), Sense::click()).clicked() {
             picked = Some(k);
         }
+        if on {
+            line = (x, w);
+        }
+        x += w;
     }
-    let x = ui.ctx().animate_value_with_time(ui.scope_id().with((salt, "line")), bar.left() + w * cur as f32, 0.2);
+    let lx = ui.ctx().animate_value_with_time(ui.scope_id().with((salt, "line-x")), line.0, 0.2);
+    let lw = ui.ctx().animate_value_with_time(ui.scope_id().with((salt, "line-w")), line.1, 0.2);
     ui.painter().hline(bar.x_range(), bar.bottom(), egui::Stroke::new(1.0, faint().gamma_multiply(0.4)));
-    ui.painter().rect_filled(Rect::from_min_max(pos2(x + 12.0, bar.bottom() - 2.5), pos2(x + w - 12.0, bar.bottom())), 1.0, accent());
+    ui.painter().rect_filled(Rect::from_min_max(pos2(lx + 10.0, bar.bottom() - 2.5), pos2(lx + lw - 10.0, bar.bottom())), 1.0, accent());
     picked
 }
 
