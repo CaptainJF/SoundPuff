@@ -1140,8 +1140,13 @@ fn parse_track(t: &Value) -> Track {
     let art = t["artwork_url"].as_str().or_else(|| t["user"]["avatar_url"].as_str());
     Track {
         id: t["id"].as_u64().unwrap_or(0),
-        title: t["title"].as_str().unwrap_or("(no title)").into(),
-        artist: t["user"]["username"].as_str().unwrap_or("").into(),
+        title: t["title"].as_str().map(printable).filter(|s| !s.is_empty()).unwrap_or_else(|| "(no title)".into()),
+        // The credited artists when the uploader gave them (as the official app shows),
+        // else the uploader's name.
+        artist: {
+            let credit = t["publisher_metadata"]["artist"].as_str().map(printable).unwrap_or_default();
+            if credit.trim().is_empty() { printable(t["user"]["username"].as_str().unwrap_or("")) } else { credit }
+        },
         duration_ms: t["duration"].as_u64().unwrap_or(0),
         artwork: art.map(|a| a.replace("-large.", "-t300x300.")),
         snipped: t["policy"] == "SNIP" || pick.is_some_and(|x| x["snipped"] == true),
@@ -1224,5 +1229,24 @@ impl LyrNote {
     /// When it was settled (accepted or turned down).
     pub fn at(&self) -> Option<i64> {
         self.accepted.or(self.rejected)
+    }
+}
+
+/// `s` without what can't be drawn: control characters (C0, C1) and the invisible
+/// variation selectors some names are made of, which show as boxes.
+pub fn printable(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !matches!(*c as u32, 0xFE00..=0xFE0E | 0xE0100..=0xE01EF | 0x200B | 0xFEFF))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod printable_tests {
+    #[test]
+    fn drops_what_shows_as_boxes() {
+        assert_eq!(super::printable("\u{81}\u{8d} \u{fe0e}\u{fe0e}"), "");
+        assert_eq!(super::printable("a\u{fe0e}b ❤️"), "ab ❤️");
     }
 }
