@@ -98,30 +98,63 @@ fn bundle() -> Option<PathBuf> {
     (app.extension().is_some_and(|e| e == "app")).then_some(app)
 }
 
-/// On a Mac: the new .app unpacked beside this one, this one moved aside, the new one opened.
+/// Runs `cmd`; on failure, `what` with what it printed to stderr.
+#[cfg(target_os = "macos")]
+fn run(cmd: &mut std::process::Command, what: &str) -> Result<()> {
+    let out = cmd.output().with_context(|| format!("{what}（起動できませんでした）"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("{what}: {}", err.trim());
+    }
+    Ok(())
+}
+
+/// On a Mac: the new .app unpacked in the cache, this one moved aside, the new one put in
+/// its place (renamed on the same volume, copied by ditto across volumes), and opened.
 #[cfg(target_os = "macos")]
 pub fn install(http: &reqwest::blocking::Client, r: &Release) -> Result<()> {
+    const MOVE_FIRST: &str = "SoundPuff.app をアプリケーションフォルダに移して開き直してから更新してください";
     let app = bundle().context("SoundPuff.app の中から起動していません")?;
+    // Opened from Downloads with the quarantine on, macOS runs it from a read-only copy
+    // (App Translocation): nothing can be put there.
+    if app.to_string_lossy().contains("/AppTranslocation/") {
+        bail!("SoundPuff が一時的な読み取り専用の場所で動いているため更新できません。{MOVE_FIRST}");
+    }
+    let parent = app.parent().context("no folder")?.to_path_buf();
+    let probe = parent.join(".SoundPuff-write-test");
+    if std::fs::write(&probe, b"").is_err() {
+        bail!("{} に書き込めないため更新できません。{MOVE_FIRST}", parent.display());
+    }
+    let _ = std::fs::remove_file(&probe);
     let url = r.mac.as_deref().context("Mac 版がありません")?;
     let file = dir().join("SoundPuff-macos.zip");
     download(http, url, &file)?;
     verify(http, r, &file)?;
-    let parent = app.parent().context("no folder")?;
-    let staging = parent.join(".SoundPuff-update");
+    let staging = dir().join("unpacked");
     let _ = std::fs::remove_dir_all(&staging);
-    if !std::process::Command::new("ditto").args(["-x", "-k"]).arg(&file).arg(&staging).status()?.success() {
-        bail!("zip を展開できませんでした");
-    }
+    run(std::process::Command::new("ditto").args(["-x", "-k"]).arg(&file).arg(&staging), "zip を展開できませんでした")?;
     let new = staging.join("SoundPuff.app");
+    if !new.is_dir() {
+        bail!("zip の中に SoundPuff.app がありません");
+    }
+    // Downloaded by us, not a browser, but cleared anyway so it opens without asking.
+    let _ = std::process::Command::new("xattr").args(["-dr", "com.apple.quarantine"]).arg(&new).output();
     let old = parent.join("SoundPuff.old.app");
     let _ = std::fs::remove_dir_all(&old);
-    std::fs::rename(&app, &old)?;
-    if let Err(e) = std::fs::rename(&new, &app) {
+    std::fs::rename(&app, &old).context("今の SoundPuff.app を移せませんでした")?;
+    let placed = match std::fs::rename(&new, &app) {
+        Ok(()) => Ok(()),
+        // Another volume (EXDEV): copy it over instead.
+        Err(e) if e.raw_os_error() == Some(18) => run(std::process::Command::new("ditto").arg(&new).arg(&app), "新しい SoundPuff.app をコピーできませんでした"),
+        Err(e) => Err(anyhow::Error::from(e).context("新しい SoundPuff.app を置けませんでした")),
+    };
+    if let Err(e) = placed {
+        let _ = std::fs::remove_dir_all(&app);
         let _ = std::fs::rename(&old, &app);
-        return Err(e.into());
+        return Err(e);
     }
     let _ = std::fs::remove_dir_all(&staging);
-    std::process::Command::new("open").arg("-n").arg(&app).spawn()?;
+    run(std::process::Command::new("open").arg("-n").arg(&app), "新しい SoundPuff を開けませんでした")?;
     Ok(())
 }
 
