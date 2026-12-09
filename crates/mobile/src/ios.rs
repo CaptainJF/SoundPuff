@@ -253,11 +253,12 @@ pub fn full_screen_window() {
 
 /// The screen's safe area (status bar, notch, home bar) in points: left, top, right, bottom.
 pub fn insets() -> [f32; 4] {
-    const GUESS: [f32; 4] = [0.0, 59.0, 0.0, 34.0];
+    const GUESS: [f32; 4] = [0.0, 59.0, 0.0, 14.0];
     let Some(mtm) = MainThreadMarker::new() else { return GUESS };
     let (Some(w), Some(real)) = (key_window(mtm), REAL_INSETS.get()) else { return GUESS };
     let i = unsafe { real(&w, objc2::sel!(safeAreaInsets)) };
-    [i.left as f32, i.top as f32, i.right as f32, i.bottom as f32]
+    // The tabs may sit over most of the home-indicator strip, as in Apple's own apps.
+    [i.left as f32, i.top as f32, i.right as f32, i.bottom as f32 * 0.4]
 }
 
 const LOGIN_URL: &str = "https://soundcloud.com/signin";
