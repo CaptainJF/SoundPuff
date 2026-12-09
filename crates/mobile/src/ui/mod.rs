@@ -770,6 +770,26 @@ impl eframe::App for App {
         let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
         page_ui.set_clip_rect(page);
         screens::page(self, &mut page_ui);
+        // What runs on under the bars fades into the background, so no row's bits (a "…")
+        // peek out beside the glass and get bent by its edge.
+        #[cfg(target_os = "ios")]
+        {
+            let top = mini.map_or(tabs.top(), |m| m.top()) - 24.0;
+            let bg = rgb(themes::current().bg);
+            let mut mesh = egui::Mesh::default();
+            let r = Rect::from_min_max(pos2(full.left(), top), full.max);
+            let mid = (top + 40.0).min(r.bottom());
+            for (y, a) in [(r.top(), 0.0f32), (mid, 0.95), (r.bottom(), 0.95)] {
+                let c = bg.gamma_multiply(a);
+                mesh.colored_vertex(pos2(r.left(), y), c);
+                mesh.colored_vertex(pos2(r.right(), y), c);
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(1, 3, 2);
+            mesh.add_triangle(2, 3, 4);
+            mesh.add_triangle(3, 5, 4);
+            ui.painter().add(mesh);
+        }
 
         if let Some(m) = mini {
             player_view::mini(self, ui, m);
