@@ -34,6 +34,10 @@ pub struct Playback {
     repaint: Option<egui::Context>,
     /// Where to start the restored song (the last one, as left), until it's played.
     resume: Option<(u64, f64)>,
+    /// Seconds the next song fades in over the end of this one (0: off).
+    pub xfade: f64,
+    /// The next song, read ahead for the crossfade (its id, and the song once here).
+    next_ready: Option<(u64, Option<Arc<Song>>)>,
     /// Plays reported to the account's history so far (the screens reload it when this moves).
     pub recorded: u64,
     /// What was last written to disk (so it's written only when it changed).
@@ -67,6 +71,8 @@ impl Playback {
                 repaint: None,
                 resume: None,
                 recorded: 0,
+                xfade: std::fs::read_to_string(Self::xfade_file()).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0),
+                next_ready: None,
                 saved: (0, 0),
             })
         });
@@ -95,6 +101,7 @@ impl Playback {
             self.media(a);
         }
         self.save();
+        self.crossfade_tick();
         if self.song.as_ref().is_some_and(|s| s.ended()) && self.loading.is_none() {
             self.song = None;
             match self.queue.ended() {
@@ -145,6 +152,10 @@ impl Playback {
         if let Some(p) = &self.player {
             p.stop();
         }
+        // A song read ahead for the crossfade, if not this one, is let go.
+        if let Some((_, Some(s))) = self.next_ready.take_if(|(id, _)| *id != t.id) {
+            s.cancel.store(true, Ordering::Relaxed);
+        }
         if self.resume.is_some_and(|(id, _)| id != t.id) {
             self.resume = None;
         }
@@ -179,29 +190,7 @@ impl Playback {
                 }
                 self.song = Some(song);
                 self.tell_system();
-                if let Some(me) = self.user {
-                    let (api, t, weak) = (self.api.clone(), t.clone(), self.me.clone());
-                    std::thread::spawn(move || {
-                        // A song restored from the last run (or with a permit that ran out)
-                        // lacks its uploader and permit: the report needs a fresh copy.
-                        let t = if t.auth.is_empty() || t.uploader.id == 0 {
-                            api.tracks_by_ids(&[t.id]).ok().and_then(|v| v.into_iter().next()).unwrap_or(t)
-                        } else {
-                            t
-                        };
-                        match api.record_play(&t, me) {
-                            Ok(()) => {
-                                log::info!("play recorded: {}", t.id);
-                                if let Some(pb) = weak.upgrade() {
-                                    let mut pb = lock(&pb);
-                                    pb.recorded += 1;
-                                    pb.repaint();
-                                }
-                            }
-                            Err(e) => log::warn!("play not recorded ({}): {e}", t.id),
-                        }
-                    });
-                }
+                self.report_play(t);
             }
             Err(e) => {
                 log::warn!("load {}: {e}", t.id);
@@ -279,6 +268,98 @@ impl Playback {
         match &self.song {
             Some(s) => s.position(),
             None => self.resume.map_or(0.0, |(_, at)| at),
+        }
+    }
+
+    /// Adds `t` to the account's history.
+    fn report_play(&self, t: &Track) {
+        if let Some(me) = self.user {
+            let (api, t, weak) = (self.api.clone(), t.clone(), self.me.clone());
+            std::thread::spawn(move || {
+                // A song restored from the last run (or with a permit that ran out)
+                // lacks its uploader and permit: the report needs a fresh copy.
+                let t = if t.auth.is_empty() || t.uploader.id == 0 {
+                    api.tracks_by_ids(&[t.id]).ok().and_then(|v| v.into_iter().next()).unwrap_or(t)
+                } else {
+                    t
+                };
+                match api.record_play(&t, me) {
+                    Ok(()) => {
+                        log::info!("play recorded: {}", t.id);
+                        if let Some(pb) = weak.upgrade() {
+                            let mut pb = lock(&pb);
+                            pb.recorded += 1;
+                            pb.repaint();
+                        }
+                    }
+                    Err(e) => log::warn!("play not recorded ({}): {e}", t.id),
+                }
+            });
+        }
+    }
+
+    fn xfade_file() -> std::path::PathBuf {
+        soundpuff_core::cache_root().join("crossfade.txt")
+    }
+
+    /// Sets the crossfade (seconds, 0 off) and keeps it for next time.
+    pub fn set_xfade(&mut self, secs: f64) {
+        self.xfade = secs;
+        self.next_ready = None;
+        let _ = std::fs::create_dir_all(soundpuff_core::cache_root());
+        let _ = std::fs::write(Self::xfade_file(), secs.to_string());
+    }
+
+    /// As the PC app: the next song is read a little before the end, and over the last
+    /// `xfade` seconds it fades in while this one fades out.
+    fn crossfade_tick(&mut self) {
+        let secs = self.xfade;
+        let (Some(song), Some(cur)) = (self.song.clone(), self.queue.current().cloned()) else { return };
+        if secs <= 0.0 || self.paused || self.loading.is_some() {
+            return;
+        }
+        let Some(next) = self.queue.upcoming().cloned() else {
+            self.next_ready = None;
+            return;
+        };
+        let total = cur.duration_ms as f64 / 1000.0;
+        let left = total - song.position();
+        if total < secs * 3.0 || song.position() < secs {
+            return;
+        }
+        // Read it ahead, 10 s before the fade starts.
+        if left <= secs + 10.0 && self.next_ready.as_ref().is_none_or(|(id, _)| *id != next.id) {
+            self.next_ready = Some((next.id, None));
+            let (api, me, t) = (self.api.clone(), self.me.clone(), next.clone());
+            std::thread::spawn(move || {
+                let r = player::load(api, &t);
+                if let Some(pb) = me.upgrade() {
+                    let mut pb = lock(&pb);
+                    if let (Ok(s), Some((id, slot))) = (r, pb.next_ready.as_mut()) {
+                        if *id == t.id {
+                            *slot = Some(s);
+                        }
+                    }
+                }
+            });
+        }
+        if left <= secs {
+            let Some((id, Some(ready))) = self.next_ready.take() else { return };
+            if id != next.id {
+                return;
+            }
+            let Some(t) = self.queue.next() else { return };
+            // (The old one isn't cancelled: it plays on, fading out, until it ends.)
+            drop(song);
+            if let Some(p) = &self.player {
+                p.crossfade(ready.clone(), left.max(0.5));
+            }
+            self.song = Some(ready);
+            self.failures = 0;
+            platform::now_playing(&t, true);
+            self.tell_system();
+            self.report_play(&t);
+            self.repaint();
         }
     }
 

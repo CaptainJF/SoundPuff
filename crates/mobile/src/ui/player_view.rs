@@ -376,7 +376,24 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
                     let full = ui.painter().layout(line.text.clone(), bold(24.0), col, w);
                     let g = ui.painter().layout(line.text.clone(), bold(size), col, w * size / 24.0 + 1.0);
                     let (lr, resp) = ui.allocate_exact_size(vec2(w, full.size().y), Sense::click());
-                    ui.painter().galley(lr.min + vec2(0.0, shift[k]), g, col);
+                    // Apple Music's blur on the lines not sung now (stronger further away;
+                    // none while scrolling by hand): the line drawn faint, eight times around.
+                    let at = lr.min + vec2(0.0, shift[k]);
+                    let far = now.or(focus).map_or(1.0, |n| (k as f32 - n as f32).abs()).min(3.0);
+                    let blur = if free { 0.0 } else { (1.0 - t) * far * 0.7 };
+                    if blur < 0.3 {
+                        ui.painter().galley(at, g, col);
+                    } else {
+                        // Two rings (full and half radius), so it reads as soft, not doubled.
+                        let ring = col.gamma_multiply(0.11);
+                        for (r, n) in [(blur, 10), (blur * 0.5, 6)] {
+                            for i in 0..n {
+                                let a = i as f32 * std::f32::consts::TAU / n as f32 + r;
+                                ui.painter().galley_with_override_text_color(at + vec2(a.cos(), a.sin()) * r, g.clone(), ring);
+                            }
+                        }
+                        ui.painter().galley_with_override_text_color(at, g, col.gamma_multiply(0.25));
+                    }
                     if resp.clicked() {
                         seek_to = Some(line.start);
                     }

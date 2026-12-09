@@ -1335,6 +1335,21 @@ fn settings(app: &mut App, ui: &mut Ui) {
             }
         }
         ui.add_space(12.0);
+        section(ui, tl("クロスフェード"));
+        let cur = crate::playback::lock(&app.pb).xfade;
+        for (secs, name) in [(0.0, "オフ"), (3.0, "3秒"), (6.0, "6秒"), (10.0, "10秒")] {
+            let on = (cur - secs).abs() < 0.01;
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), TOUCH), Sense::click());
+            let label = tl(name);
+            ui.painter().text(pos2(r.left() + PAD, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(16.0), if on { accent() } else { text() });
+            if on {
+                ui.painter().circle_filled(pos2(r.right() - PAD - 6.0, r.center().y), 6.0, accent());
+            }
+            if resp.clicked() {
+                crate::playback::lock(&app.pb).set_xfade(secs);
+            }
+        }
+        ui.add_space(12.0);
         section(ui, tl("言語"));
         for l in [Lang::System, Lang::Ja, Lang::En, Lang::Ko] {
             let on = app.lang == l;

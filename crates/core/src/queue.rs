@@ -81,6 +81,17 @@ impl<T: Clone> Queue<T> {
         }
     }
 
+    /// What `ended` would play next, without moving (None for repeat-one or at the end).
+    pub fn upcoming(&self) -> Option<&T> {
+        let i = self.current?;
+        match self.repeat {
+            Repeat::One => None,
+            _ if i + 1 < self.items.len() => self.items.get(i + 1),
+            Repeat::All => self.items.first(),
+            Repeat::Off => None,
+        }
+    }
+
     pub fn prev(&mut self) -> Option<T> {
         let i = self.current?;
         if i == 0 { None } else { self.jump(i - 1) }
