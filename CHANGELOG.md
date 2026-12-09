@@ -5,6 +5,32 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.21
+
+日本語
+- 再生画面と一覧の背景で、ジャケットの色がゆっくり流れるようになりました。新しいテーマ「Flow」も追加しました
+- 白っぽいジャケットのときは背景を自動で暗くして、文字が読みやすいようにしました
+- ホームの「Play it back」の上に「ジャンル別トレンド」を追加しました。ジャンルを選んで、その中で人気の曲をすぐ再生できます
+- 検索・アーティストの曲一覧・コメントで、「もっと見る」を押さなくても下までスクロールすると続きが出るようにしました
+- Mac で、アップデートが「zip を展開できませんでした」で失敗することがあったのを直しました。アプリをアプリケーションフォルダの外で開いているときは、移すよう案内します
+- Mac で、窓のボタン（閉じる・しまう・広げる）を上のバーの真ん中にそろえました
+
+English
+- The backdrop in now playing and the lists now has the cover's colours slowly flowing, and there's a new Flow theme
+- Bright covers darken the backdrop on their own, so text stays easy to read
+- Home has Trending by genre above Play it back: pick a genre and play what's popular in it
+- Search, an artist's songs and comments load more as you reach the bottom, with no もっと見る button
+- Mac: fixed updates sometimes failing with "zip を展開できませんでした"; if the app isn't in Applications, it asks you to move it there first
+- Mac: the window buttons sit on the middle line of the top bar
+
+한국어
+- 재생 화면과 목록의 배경에서 커버 색이 천천히 흐르도록 했습니다. 새 테마 「Flow」도 추가했습니다
+- 밝은 커버일 때는 배경을 자동으로 어둡게 해서 글자가 잘 보이도록 했습니다
+- 홈의 「Play it back」 위에 「장르별 트렌드」를 추가했습니다. 장르를 골라 그 안의 인기 곡을 바로 재생할 수 있습니다
+- 검색・아티스트 곡 목록・댓글에서 「더 보기」를 누르지 않아도 아래까지 스크롤하면 이어서 나오도록 했습니다
+- Mac에서 업데이트가 「zip を展開できませんでした」로 실패하던 문제를 고쳤습니다. 앱이 응용 프로그램 폴더 밖에 있으면 옮기도록 안내합니다
+- Mac에서 창 버튼(닫기・최소화・확대)을 위쪽 바의 가운데에 맞췄습니다
+
 ## v0.1.20
 
 日本語
