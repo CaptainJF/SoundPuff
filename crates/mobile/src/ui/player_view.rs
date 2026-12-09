@@ -455,7 +455,7 @@ fn about_view(app: &mut App, ui: &mut Ui, r: Rect, t: &soundpuff_core::api::Trac
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(24.0, 0.0))));
     child.set_clip_rect(r);
     let ui = &mut child;
-    let _ = app;
+    let mut link = None;
     super::screens::vscroll(ui.ctx()).id_salt("np-about").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(8.0);
         // The counts in one quiet line, icon and number, as SoundCloud's own track page.
@@ -493,14 +493,21 @@ fn about_view(app: &mut App, ui: &mut Ui, r: Rect, t: &soundpuff_core::api::Trac
             ui.label(egui::RichText::new(tl("説明はありません")).size(15.0).color(faint()));
         } else {
             let w = ui.available_width();
-            soundpuff_core::emoji::wrapped(ui, &t.description, FontId::proportional(15.0), text(), w);
+            if let Some(l) = soundpuff_core::emoji::wrapped_links(ui, &t.description, FontId::proportional(15.0), text(), accent(), w) {
+                link = Some(l);
+            }
         }
         ui.add_space(16.0);
     });
+    if let Some(l) = link {
+        let ctx = ui.ctx().clone();
+        app.open_link(&ctx, &l);
+    }
 }
 
 fn comments_view(app: &mut App, ui: &mut Ui, r: Rect) {
     let Some((_, c)) = &app.comments else { return };
+    let mut link = None;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(16.0, 0.0))));
     child.set_clip_rect(r);
     let ui = &mut child;
@@ -535,7 +542,9 @@ fn comments_view(app: &mut App, ui: &mut Ui, r: Rect) {
                     let name_r = Rect::from_min_size(pos2(tx, top.y), name.size());
                     // The comment, laid out below the name in its own column.
                     let mut col = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(tx, top.y + name.size().y + 4.0), vec2(tw, 10_000.0))));
-                    soundpuff_core::emoji::wrapped(&mut col, &c.body, egui::FontId::proportional(15.0), text(), tw);
+                    if let Some(l) = soundpuff_core::emoji::wrapped_links(&mut col, &c.body, egui::FontId::proportional(15.0), text(), accent(), tw) {
+                        link = Some(l);
+                    }
                     let body_bottom = col.min_rect().bottom();
                     let row = Rect::from_min_max(top, pos2(top.x + full_w, body_bottom.max(pic.bottom())));
                     ui.allocate_rect(row, Sense::hover());
@@ -556,5 +565,9 @@ fn comments_view(app: &mut App, ui: &mut Ui, r: Rect) {
                 app.open_user(&ctx, u);
             }
         }
+    }
+    if let Some(l) = link {
+        let ctx = ui.ctx().clone();
+        app.open_link(&ctx, &l);
     }
 }

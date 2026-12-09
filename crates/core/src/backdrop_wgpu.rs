@@ -83,11 +83,14 @@ struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    uniforms: wgpu::Buffer,
+    /// One set of settings per draw in a frame (the page's, and the player's over it):
+    /// sharing one, both drew with the last written (the player's), and the page jumped
+    /// to its own the moment the player was gone.
+    uniforms: [wgpu::Buffer; 2],
     /// The two covers' textures and which images they hold (by address).
     tex: [Option<wgpu::TextureView>; 2],
     held: [usize; 2],
-    bind: Option<wgpu::BindGroup>,
+    bind: [Option<wgpu::BindGroup>; 2],
 }
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -135,8 +138,9 @@ pub fn init(rs: &RenderState) {
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("backdrop"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    rs.renderer.write().callback_resources.insert(Gpu { pipeline, layout, sampler, uniforms, tex: [None, None], held: [0, 0], bind: None });
+    let buf = || device.create_buffer(&wgpu::BufferDescriptor { label: Some("backdrop"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let uniforms = [buf(), buf()];
+    rs.renderer.write().callback_resources.insert(Gpu { pipeline, layout, sampler, uniforms, tex: [None, None], held: [0, 0], bind: [None, None] });
     READY.store(true, Ordering::Relaxed);
 }
 
@@ -167,6 +171,8 @@ struct Draw {
     f: Frame,
     /// The rect's size in pixels.
     res: [f32; 2],
+    /// Which of the frame's draws this is (its own settings).
+    slot: usize,
 }
 
 impl CallbackTrait for Draw {
@@ -179,22 +185,22 @@ impl CallbackTrait for Draw {
         if g.held[0] != keys[0] && g.held[1] == keys[0] || g.held[1] != keys[1] && g.held[0] == keys[1] {
             g.tex.swap(0, 1);
             g.held.swap(0, 1);
-            g.bind = None;
+            g.bind = [None, None];
         }
         for (k, img) in [(0, &f.cur), (1, &prev)] {
             if g.held[k] != keys[k] || g.tex[k].is_none() {
                 g.tex[k] = Some(upload(device, queue, img));
                 g.held[k] = keys[k];
-                g.bind = None;
+                g.bind = [None, None];
             }
         }
-        if g.bind.is_none() {
+        if g.bind[self.slot].is_none() {
             let (Some(a), Some(b)) = (&g.tex[0], &g.tex[1]) else { return Vec::new() };
-            g.bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            g.bind[self.slot] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("backdrop"),
                 layout: &g.layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: g.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 0, resource: g.uniforms[self.slot].as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&g.sampler) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(a) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(b) },
@@ -203,13 +209,13 @@ impl CallbackTrait for Draw {
         }
         let u = [f.blend, f.time, f.zoom, f.dim, self.res[0], self.res[1], 0.0, 0.0];
         let bytes: Vec<u8> = u.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        queue.write_buffer(&g.uniforms, 0, &bytes);
+        queue.write_buffer(&g.uniforms[self.slot], 0, &bytes);
         Vec::new()
     }
 
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &CallbackResources) {
         let Some(g) = res.get::<Gpu>() else { return };
-        let Some(bind) = &g.bind else { return };
+        let Some(bind) = &g.bind[self.slot] else { return };
         pass.set_pipeline(&g.pipeline);
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
@@ -220,5 +226,10 @@ impl CallbackTrait for Draw {
 pub fn paint(p: &egui::Painter, rect: egui::Rect, f: Frame) {
     let ppp = p.ctx().pixels_per_point();
     let res = [rect.width() * ppp, rect.height() * ppp];
-    p.add(egui_wgpu::Callback::new_paint_callback(rect, Draw { f, res }));
+    // The first draw of a frame takes slot 0, the next slot 1.
+    static PASS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let pass = p.ctx().cumulative_pass_nr();
+    let slot = if PASS.swap(pass, Ordering::Relaxed) == pass { COUNT.fetch_add(1, Ordering::Relaxed) + 1 } else { COUNT.store(0, Ordering::Relaxed); 0 };
+    p.add(egui_wgpu::Callback::new_paint_callback(rect, Draw { f, res, slot: slot.min(1) }));
 }

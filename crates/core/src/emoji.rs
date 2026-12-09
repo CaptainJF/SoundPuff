@@ -397,3 +397,91 @@ mod mention_tests {
         assert_eq!(l[1].2, "https://x.com");
     }
 }
+
+/// The links and @mentions in `text`, as (byte range, what it points to).
+pub fn links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(?:https?://|(?:www\.)?soundcloud\.com/)[^\s<>()\[\]{}「」『』、。]+|(?:^|[^\w@.])(@[A-Za-z0-9_-]{2,})").unwrap());
+    let mut out = Vec::new();
+    for c in re.captures_iter(text) {
+        // A mention's match may start with the character before the @.
+        let m = c.get(1).unwrap_or_else(|| c.get(0).unwrap());
+        let mut end = m.end();
+        // Not the sentence's punctuation after a link.
+        while end > m.start() && text[..end].ends_with(['.', ',', '!', '?', ':', ';', '\'', '"']) {
+            end -= 1;
+        }
+        out.push((m.start()..end, text[m.start()..end].to_string()));
+    }
+    out
+}
+
+/// `wrapped`, with the links and @mentions in `link` colour; gives back the one tapped.
+pub fn wrapped_links(ui: &mut egui::Ui, text: &str, font: FontId, color: Color32, link: Color32, width: f32) -> Option<String> {
+    let found = links(text);
+    if found.is_empty() {
+        wrapped(ui, text, font, color, width);
+        return None;
+    }
+    let set = SET.get();
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width;
+    let mut spots = Vec::new();
+    // (start, end) in characters of the laid-out text, per link.
+    let mut ranges = Vec::new();
+    let mut chars = 0usize;
+    let mut push = |job: &mut egui::text::LayoutJob, piece: &str, col: Color32, chars: &mut usize, spots: &mut Vec<(usize, String)>| {
+        let rs = match set {
+            Some(set) => runs(piece, set),
+            None => vec![Run::Text(piece.to_string())],
+        };
+        for r in rs {
+            let t = match r {
+                Run::Text(t) => t,
+                Run::Emoji(f) => {
+                    spots.push((*chars, f));
+                    "\u{2003}".to_string()
+                }
+            };
+            *chars += t.chars().count();
+            job.append(&t, 0.0, egui::TextFormat { font_id: font.clone(), color: col, ..Default::default() });
+        }
+    };
+    let mut at = 0;
+    for (r, target) in &found {
+        push(&mut job, &text[at..r.start], color, &mut chars, &mut spots);
+        let from = chars;
+        push(&mut job, &text[r.clone()], link, &mut chars, &mut spots);
+        ranges.push((from, chars, target.clone()));
+        at = r.end;
+    }
+    push(&mut job, &text[at..], color, &mut chars, &mut spots);
+    let galley = ui.painter().layout_job(job);
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
+    let p = ui.painter();
+    p.galley(rect.min, galley.clone(), color);
+    if let Some(set) = set {
+        let em = font.size * 1.15;
+        for (at, file) in spots {
+            let Some(t) = texture(p.ctx(), set, &file) else { continue };
+            let c = galley.pos_from_cursor(egui::text::CCursor::new(at));
+            let r = Rect::from_center_size(rect.min + vec2(c.left() + font.size / 2.0, c.center().y), vec2(em, em));
+            p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(color.a()));
+        }
+    }
+    if resp.clicked() {
+        let pos = resp.interact_pointer_pos()? - rect.min;
+        let k = galley.cursor_from_pos(pos).index.0;
+        return ranges.into_iter().find(|(a, b, _)| k >= *a && k < *b).map(|(_, _, t)| t);
+    }
+    None
+}
+
+#[cfg(test)]
+mod link_tests {
+    #[test]
+    fn finds_links_and_mentions() {
+        let l: Vec<String> = super::links("prod @daisy_beats. https://soundcloud.com/x/y, mail a@b.c").into_iter().map(|(_, t)| t).collect();
+        assert_eq!(l, vec!["@daisy_beats", "https://soundcloud.com/x/y"]);
+    }
+}

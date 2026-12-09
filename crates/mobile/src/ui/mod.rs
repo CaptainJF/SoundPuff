@@ -69,6 +69,8 @@ pub enum Msg {
     UserTracks(usize, Result<Vec<Track>, String>),
     UserLists(usize, Result<Vec<Playlist>, String>),
     UserPeople(usize, Result<Vec<Card>, String>),
+    /// A tapped soundcloud.com link or @mention, worked out.
+    Resolved(Result<soundpuff_core::api::Resolved, String>),
 }
 
 /// A list of tracks opened from a card, a playlist or a person.
@@ -373,6 +375,22 @@ impl App {
         self.nav.push(Screen::List(i));
     }
 
+    /// A link or @mention tapped in a description or comment: SoundCloud's own open here
+    /// (the player steps aside), anything else in the browser.
+    pub fn open_link(&mut self, ctx: &egui::Context, target: &str) {
+        let url = match target.strip_prefix('@') {
+            Some(name) => format!("https://soundcloud.com/{name}"),
+            None if target.starts_with("http") => target.to_string(),
+            None => format!("https://{target}"),
+        };
+        let host = url.split('/').nth(2).unwrap_or("");
+        if !(host.ends_with("soundcloud.com") || host == "snd.sc") {
+            platform::open_url(&url);
+            return;
+        }
+        self.spawn(ctx, move |a| a.resolve(&url), Msg::Resolved);
+    }
+
     pub fn open_user(&mut self, ctx: &egui::Context, u: User) {
         let i = self.users.len();
         let id = u.id;
@@ -593,6 +611,21 @@ impl App {
                 Msg::Feed(r) => self.feed = into_load(r),
                 Msg::Recent(r) => self.recent = into_load(r),
                 Msg::Discover(r) => self.discover = into_load(r),
+                Msg::Resolved(r) => match r {
+                    Ok(soundpuff_core::api::Resolved::Track(t)) => {
+                        self.play_list(ctx, vec![t], 0);
+                        self.nav.open_player();
+                    }
+                    Ok(soundpuff_core::api::Resolved::User(u)) => {
+                        self.nav.close_player();
+                        self.open_user(ctx, u);
+                    }
+                    Ok(soundpuff_core::api::Resolved::List(c)) => {
+                        self.nav.close_player();
+                        self.open_list(ctx, c.title, c.artwork, c.target);
+                    }
+                    Err(e) => log::warn!("link: {e}"),
+                },
                 Msg::UserFull(i, r) => {
                     if let (Some(p), Ok(u)) = (self.users.get_mut(i), r) {
                         p.user = u;
