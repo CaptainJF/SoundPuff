@@ -117,6 +117,7 @@ pub fn full(app: &mut App, ui: &mut Ui, frame: &mut eframe::Frame, full: Rect, s
         if app.np_drag > full.height() / 3.0 || (fling && app.np_drag > 24.0) {
             // It goes on down from where the finger left it.
             app.np_show = (1.0 - app.np_drag / full.height()).clamp(0.0, 1.0);
+            app.np_vel = -(ctx.input(|i| i.pointer.velocity().y) / full.height()).max(0.0);
             app.np_drag = 0.0;
             app.nav.back();
             return;

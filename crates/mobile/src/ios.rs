@@ -635,7 +635,8 @@ pub fn tab_bar_height() -> f32 {
 
 /// Shows the system tab bar along the bottom, as Apple's own apps (and AQUA LIFE's TabView):
 /// on iOS 26 it's drawn in Liquid Glass over the page. `labels` are the four tabs' names.
-pub fn tab_bar(show: bool, selected: usize, labels: [String; 4]) {
+/// `down` (0..1) slides it down out of sight, as the player comes up over it.
+pub fn tab_bar(show: bool, selected: usize, labels: [String; 4], down: f32) {
     on_main(move |mtm| unsafe {
         let Some(win) = key_window(mtm) else { return };
         let exists = TABS.with(|t| t.borrow().is_some());
@@ -677,7 +678,7 @@ pub fn tab_bar(show: bool, selected: usize, labels: [String; 4]) {
             let bounds: objc2_core_foundation::CGRect = msg_send![&*win, bounds];
             let h = tab_bar_height() as f64;
             let frame = objc2_core_foundation::CGRect::new(
-                objc2_core_foundation::CGPoint::new(0.0, bounds.size.height - h),
+                objc2_core_foundation::CGPoint::new(0.0, bounds.size.height - h + h * down.clamp(0.0, 1.0) as f64),
                 objc2_core_foundation::CGSize::new(bounds.size.width, h),
             );
             let _: () = msg_send![&**bar, setFrame: frame];

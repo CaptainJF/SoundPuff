@@ -34,6 +34,8 @@ pub struct Playback {
     repaint: Option<egui::Context>,
     /// Where to start the restored song (the last one, as left), until it's played.
     resume: Option<(u64, f64)>,
+    /// Plays reported to the account's history so far (the screens reload it when this moves).
+    pub recorded: u64,
     /// What was last written to disk (so it's written only when it changed).
     saved: (u64, u64),
 }
@@ -64,6 +66,7 @@ impl Playback {
                 failures: 0,
                 repaint: None,
                 resume: None,
+                recorded: 0,
                 saved: (0, 0),
             })
         });
@@ -177,9 +180,26 @@ impl Playback {
                 self.song = Some(song);
                 self.tell_system();
                 if let Some(me) = self.user {
-                    let (api, t) = (self.api.clone(), t.clone());
+                    let (api, t, weak) = (self.api.clone(), t.clone(), self.me.clone());
                     std::thread::spawn(move || {
-                        let _ = api.record_play(&t, me);
+                        // A song restored from the last run (or with a permit that ran out)
+                        // lacks its uploader and permit: the report needs a fresh copy.
+                        let t = if t.auth.is_empty() || t.uploader.id == 0 {
+                            api.tracks_by_ids(&[t.id]).ok().and_then(|v| v.into_iter().next()).unwrap_or(t)
+                        } else {
+                            t
+                        };
+                        match api.record_play(&t, me) {
+                            Ok(()) => {
+                                log::info!("play recorded: {}", t.id);
+                                if let Some(pb) = weak.upgrade() {
+                                    let mut pb = lock(&pb);
+                                    pb.recorded += 1;
+                                    pb.repaint();
+                                }
+                            }
+                            Err(e) => log::warn!("play not recorded ({}): {e}", t.id),
+                        }
                     });
                 }
             }

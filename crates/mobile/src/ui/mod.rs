@@ -174,6 +174,10 @@ pub struct App {
     pub np_drag: f32,
     /// How far the player is up (0 put away, 1 open), eased toward where it's going.
     pub np_show: f32,
+    /// Its speed (shares of the screen a second), for the spring.
+    pub np_vel: f32,
+    /// The plays reported last time the history was loaded.
+    pub seen_recorded: u64,
     /// How far down it's drawn while sliding (the frame's share of `np_show`).
     pub np_slide: f32,
     pub comments: Option<(u64, Load<Vec<Comment>>)>,
@@ -261,6 +265,8 @@ impl App {
             lyr_wave: (0.0, 0.0, 0.0),
             np_drag: 0.0,
             np_show: 0.0,
+            np_vel: 0.0,
+            seen_recorded: 0,
             np_slide: 0.0,
             comments: None,
             np_tab: NpTab::Art,
@@ -788,6 +794,22 @@ impl eframe::App for App {
             }
         }
 
+        // A play was added to the account's history: what shows it loads again (the
+        // server takes a moment to list it).
+        let recorded = playback::lock(&self.pb).recorded;
+        if recorded != self.seen_recorded {
+            self.seen_recorded = recorded;
+            if !self.history.idle() {
+                self.spawn(&ctx, |a| {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    a.history()
+                }, Msg::History);
+            }
+            self.spawn(&ctx, |a| {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                a.recent()
+            }, Msg::Recent);
+        }
         let full = ui.max_rect();
         let safe = platform::safe_area(&ctx, full);
         let t = themes::current();
@@ -825,9 +847,11 @@ impl eframe::App for App {
         {
             // The glass bar only shows; the taps on it land here. Its four tabs share the
             // capsule (inset from the screen's sides) evenly, over the bar's top 49 pt.
-            // (Not while the player is still sliding away: it would sit over it.)
-            let show = !self.nav.player_open() && self.np_show == 0.0 && self.menu_pick.is_none() && self.add_pick.is_none();
-            if show {
+            // As in the official app, it slides down out of sight while the player comes up
+            // (and back while it goes, or follows the finger pulling it down).
+            let up = (self.np_show - self.np_drag / full.height().max(1.0)).clamp(0.0, 1.0);
+            let show = up < 0.999 && self.menu_pick.is_none() && self.add_pick.is_none();
+            if show && self.np_show == 0.0 {
                 let band = Rect::from_min_max(pos2(full.left() + 20.0, tabs.top()), pos2(full.right() - 20.0, tabs.top() + 49.0));
                 let w = band.width() / 4.0;
                 for (k, s) in [Screen::Home, Screen::Feed, Screen::Search, Screen::Library].into_iter().enumerate() {
@@ -841,17 +865,27 @@ impl eframe::App for App {
                 }
             }
             let sel = [Screen::Home, Screen::Feed, Screen::Search, Screen::Library].iter().position(|s| s == self.nav.root()).unwrap_or(0);
-            platform::ios::tab_bar(show, sel, [tl("ホーム"), tl("フィード"), tl("検索"), tl("ライブラリ")].map(String::from));
+            platform::ios::tab_bar(show, sel, [tl("ホーム"), tl("フィード"), tl("検索"), tl("ライブラリ")].map(String::from), up);
         }
 
         // The player slides up from the bottom and back down, easing in place (as iOS sheets).
+        // A stiff spring with no bounce (the official app's sheet: about 0.4 s), carrying on
+        // with a flick's speed when the finger lets it go.
         let goal = if self.nav.player_open() { 1.0 } else { 0.0 };
-        if self.np_show != goal {
+        if self.np_show != goal || self.np_vel != 0.0 {
             let dt = ctx.input(|i| i.stable_dt).min(0.05);
-            self.np_show += (goal - self.np_show) * (1.0 - (-dt * 11.0).exp());
-            if (goal - self.np_show).abs() < 0.002 {
-                self.np_show = goal;
+            let w = std::f32::consts::TAU / 0.4;
+            for _ in 0..4 {
+                let h = dt / 4.0;
+                let a = -w * w * (self.np_show - goal) - 2.0 * w * self.np_vel;
+                self.np_vel += a * h;
+                self.np_show += self.np_vel * h;
             }
+            if (goal - self.np_show).abs() < 0.002 && self.np_vel.abs() < 0.05 {
+                self.np_show = goal;
+                self.np_vel = 0.0;
+            }
+            self.np_show = self.np_show.clamp(0.0, 1.0);
             ctx.request_repaint();
         }
         if self.np_show > 0.0 {
