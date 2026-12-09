@@ -148,6 +148,8 @@ pub struct App {
     pub captcha_retry: Option<(u64, bool)>,
     /// The flowing backdrop's time, held while paused (it isn't redrawn then).
     pub flow_frozen: Option<f32>,
+    /// Time spent paused, taken off the flow's clock.
+    pub flow_shift: f32,
     /// The liked-ids list was asked for this session (Home's hearts).
     pub liked_loaded: bool,
     /// Play the likes shuffled once they arrive (the banner's Shuffle, tapped before).
@@ -235,6 +237,7 @@ impl App {
             liked: Default::default(),
             captcha_retry: None,
             flow_frozen: None,
+            flow_shift: 0.0,
             liked_loaded: false,
             shuffle_likes: false,
             lib_tab: 0,
@@ -862,13 +865,17 @@ impl App {
         if t.flow && !soundpuff_core::backdrop::failed() {
             // The flow's clock stops while paused, so nothing is redrawn for it then; playing,
             // it moves slowly enough for 15 fps behind the pages (30 in the player).
+            // The time spent paused is taken off the clock, so playing again carries on from
+            // where it stopped (no jump).
             let snap = self.snap();
             if snap.paused && !snap.loading {
                 self.flow_frozen.get_or_insert(time);
-            } else {
-                self.flow_frozen = None;
+            } else if let Some(at) = self.flow_frozen.take() {
+                self.flow_shift += time - at;
             }
-            let time = self.flow_frozen.unwrap_or(time);
+            let time = self.flow_frozen.unwrap_or(time) - self.flow_shift;
+            // The first cover comes up out of black, as a new one does over the old.
+            let keep = if self.bg_prev.is_none() { keep * fade } else { keep };
             soundpuff_core::backdrop::paint(&p, r, soundpuff_core::backdrop::Frame { cur: small, prev: prev.map(|(i, _)| i), blend: if fade < 1.0 { fade } else { 1.0 }, time, zoom: 1.0, dim: keep });
             if self.flow_frozen.is_none() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(if now_playing { 33 } else { 66 }));
