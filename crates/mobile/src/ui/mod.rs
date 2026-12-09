@@ -89,6 +89,8 @@ pub struct UserPage {
 
 pub struct ListPage {
     pub title: String,
+    /// The card's or playlist's picture, if it had one.
+    pub art: Option<String>,
     pub tracks: Load<Vec<Track>>,
 }
 
@@ -283,12 +285,12 @@ impl App {
     }
 
     /// Opens a list of tracks (a card or a playlist) as a page of its own.
-    pub fn open_list(&mut self, ctx: &egui::Context, title: String, target: Target) {
+    pub fn open_list(&mut self, ctx: &egui::Context, title: String, art: Option<String>, target: Target) {
         if let Target::User(u) = target {
             return self.open_user(ctx, u);
         }
         let i = self.lists.len();
-        self.lists.push(ListPage { title, tracks: Load::Loading });
+        self.lists.push(ListPage { title, art, tracks: Load::Loading });
         self.spawn(ctx, move |a| a.card_tracks(&target), move |r| Msg::List(i, r));
         self.nav.push(Screen::List(i));
     }

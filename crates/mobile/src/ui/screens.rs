@@ -101,7 +101,7 @@ fn home(app: &mut App, ui: &mut Ui) {
                     ui.add_space(PAD);
                     for c in &s.items {
                         if card(app, ui, c) {
-                            app.open_list(&ctx, c.title.clone(), c.target.clone());
+                            app.open_list(&ctx, c.title.clone(), c.artwork.clone(), c.target.clone());
                         }
                         ui.add_space(S_M);
                     }
@@ -205,7 +205,7 @@ fn recent_grid(app: &mut App, ui: &mut Ui) {
             let g = job_line(ui, &[(&c.title, FontId::proportional(13.0), text())], w - 64.0, 2);
             g.put(ui, pos2(pic.right() + S_S, r.center().y - g.size().y / 2.0), text());
             if ui.interact(r, ui.scope_id().with(("recent", c.title.as_str(), k)), Sense::click()).clicked() {
-                app.open_list(&ctx, c.title.clone(), c.target.clone());
+                app.open_list(&ctx, c.title.clone(), c.artwork.clone(), c.target.clone());
             }
         }
         ui.add_space(S_S);
@@ -596,7 +596,7 @@ fn profile(app: &mut App, ui: &mut Ui, i: usize) {
                 for pl in lists.unwrap_or_default() {
                     let c = Card { title: pl.title.clone(), sub: soundpuff_core::i18n::tlf(tl("{} 曲"), &[&pl.count]), artwork: pl.artwork.clone(), target: Target::Playlist(pl.id) };
                     if card_row(app, ui, &c) {
-                        app.open_list(&ctx, c.title.clone(), c.target.clone());
+                        app.open_list(&ctx, c.title.clone(), c.artwork.clone(), c.target.clone());
                     }
                 }
             }
@@ -606,7 +606,7 @@ fn profile(app: &mut App, ui: &mut Ui, i: usize) {
                 }
                 for c in people.unwrap_or_default() {
                     if card_row(app, ui, &c) {
-                        app.open_list(&ctx, c.title.clone(), c.target.clone());
+                        app.open_list(&ctx, c.title.clone(), c.artwork.clone(), c.target.clone());
                     }
                 }
             }
@@ -834,7 +834,7 @@ fn search(app: &mut App, ui: &mut Ui) {
             k => {
                 for c in if k == 3 { &res.playlists } else { &res.albums } {
                     if card_row(app, ui, c) {
-                        app.open_list(&ctx, c.title.clone(), c.target.clone());
+                        app.open_list(&ctx, c.title.clone(), c.artwork.clone(), c.target.clone());
                     }
                 }
             }
@@ -931,7 +931,7 @@ fn shelf_row(app: &mut App, ui: &mut Ui, cards: &[Card], id: &str) {
             ui.add_space(PAD);
             for c in cards {
                 if card(app, ui, c) {
-                    app.open_list(&ctx, c.title.clone(), c.target.clone());
+                    app.open_list(&ctx, c.title.clone(), c.artwork.clone(), c.target.clone());
                 }
                 ui.add_space(S_M);
             }
@@ -999,7 +999,7 @@ fn library(app: &mut App, ui: &mut Ui) {
                     for p in &l {
                         let sub = format!("{} {}", p.count, tl("曲"));
                         if row(app, ui, &p.title, &sub, p.artwork.as_deref(), false) {
-                            app.open_list(&ctx, p.title.clone(), Target::Playlist(p.id));
+                            app.open_list(&ctx, p.title.clone(), p.artwork.clone(), Target::Playlist(p.id));
                         }
                     }
                 });
@@ -1013,7 +1013,7 @@ fn library(app: &mut App, ui: &mut Ui) {
                 vscroll(ui.ctx()).id_salt("fol").auto_shrink([false, false]).show(ui, |ui| {
                     for c in &l {
                         if row(app, ui, &c.title, &c.sub, c.artwork.as_deref(), true) {
-                            app.open_list(&ctx, c.title.clone(), c.target.clone());
+                            app.open_list(&ctx, c.title.clone(), c.artwork.clone(), c.target.clone());
                         }
                     }
                 });
@@ -1046,35 +1046,101 @@ fn row(app: &mut App, ui: &mut Ui, title: &str, sub: &str, art: Option<&str>, ro
     resp.clicked()
 }
 
+/// A playlist or a card's tracks, laid out as SoundCloud's own app: the cover, title and
+/// "21 tracks · 52:30" centred at the top, Shuffle and a big Play on the right, then the
+/// tracks with their plays and length. The top scrolls away with the list.
 fn list(app: &mut App, ui: &mut Ui, i: usize) {
-    let title = app.lists.get(i).map(|l| l.title.clone()).unwrap_or_default();
-    back_header(app, ui, &title);
+    back_header(app, ui, "");
     let Some(page) = app.lists.get(i) else { return };
     if let Load::Failed(_) | Load::Loading = page.tracks {
         status(ui, &page.tracks);
         return;
     }
     let Some(list) = page.tracks.ready().cloned() else { return };
-    // Play all and Shuffle.
+    let title = page.title.clone();
+    let art = page.art.clone().or_else(|| list.iter().find_map(|t| t.artwork.clone()));
     let ctx = ui.ctx().clone();
-    ui.horizontal(|ui| {
-        ui.add_space(PAD);
-        if ui.add(egui::Button::new(RichText::new(tl("すべて再生")).color(rgb(themes::current().bg))).fill(accent()).corner_radius(20.0).min_size(vec2(0.0, 40.0))).clicked() {
-            if app.snap().shuffle {
-                app.toggle_shuffle();
-            }
-            app.play_list(&ctx, list.clone(), 0);
-        }
-        if ui.add(egui::Button::new(tl("シャッフル")).corner_radius(20.0).min_size(vec2(0.0, 40.0))).clicked() {
-            if !app.snap().shuffle {
-                app.toggle_shuffle();
-            }
-            let start = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) as usize) % list.len().max(1);
+    let playing = app.snap().track.map(|t| t.id);
+    vscroll(ui.ctx()).id_salt(("list", i)).auto_shrink([false, false]).show(ui, |ui| {
+        let w = ui.available_width();
+        // Cover.
+        let side = (w * 0.5).min(220.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, side + 8.0), Sense::hover());
+        let pic = Rect::from_center_size(pos2(r.center().x, r.top() + side / 2.0), vec2(side, side));
+        cover(app, ui, pic, art.as_deref(), 4.0);
+        ui.add_space(S_M);
+        // Title and what's in it.
+        let g = job_line(ui, &[(&title, bold(22.0), text())], w - PAD * 2.0, 2);
+        let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+        g.put(ui, pos2(r.center().x - g.size().x / 2.0, r.top()), text());
+        ui.add_space(6.0);
+        let total: u64 = list.iter().map(|t| t.duration_ms).sum();
+        let meta = format!("{} {} · {}", list.len(), tl("曲"), hms(total));
+        let g = one_line(ui, &meta, 14.0, dim(), w - PAD * 2.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+        g.put(ui, pos2(r.center().x - g.size().x / 2.0, r.top()), dim());
+        ui.add_space(S_M);
+        // Shuffle, and the big Play.
+        let (r, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+        let play = Rect::from_center_size(pos2(r.right() - PAD - 28.0, r.center().y), vec2(56.0, 56.0));
+        ui.painter().circle_filled(play.center(), 28.0, text());
+        let c = play.center();
+        let tri = vec![pos2(c.x - 7.0, c.y - 11.0), pos2(c.x - 7.0, c.y + 11.0), pos2(c.x + 12.0, c.y)];
+        ui.painter().add(egui::Shape::convex_polygon(tri, rgb(themes::current().bg), egui::Stroke::NONE));
+        let shuf = Rect::from_center_size(pos2(play.left() - 40.0, r.center().y), vec2(TOUCH, TOUCH));
+        let on = app.snap().shuffle;
+        soundpuff_core::icons::paint(ui.painter(), soundpuff_core::icons::SHUFFLE, shuf.center(), 24.0, if on { accent() } else { text() });
+        if ui.interact(play, ui.scope_id().with("list-play"), Sense::click()).clicked() && !list.is_empty() {
+            let start = if app.snap().shuffle { (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) as usize) % list.len() } else { 0 };
             app.play_list(&ctx, list.clone(), start);
         }
+        if ui.interact(shuf, ui.scope_id().with("list-shuffle"), Sense::click()).clicked() {
+            app.toggle_shuffle();
+        }
+        ui.add_space(S_M);
+        for (k, t) in list.iter().enumerate() {
+            if list_row(app, ui, t, playing == Some(t.id)) {
+                app.play_list(&ctx, list.clone(), k);
+            }
+        }
+        ui.add_space(S_L);
     });
-    ui.add_space(6.0);
-    tracks(app, ui, &list, &format!("list{i}"));
+}
+
+/// "52:30", or "1:02:30" past an hour.
+fn hms(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// A track in a list page: a bigger cover, the title, who made it, and "▶ 291.2K · 1:55".
+fn list_row(app: &mut App, ui: &mut Ui, t: &Track, playing: bool) -> bool {
+    const H: f32 = 84.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), H), Sense::click());
+    if !ui.is_rect_visible(r) {
+        return false;
+    }
+    if resp.is_pointer_button_down_on() {
+        ui.painter().rect_filled(r, 0.0, faint().gamma_multiply(0.2));
+    }
+    let pic = Rect::from_min_size(pos2(r.left() + PAD, r.top() + 6.0), vec2(72.0, 72.0));
+    cover(app, ui, pic, t.artwork.as_deref(), 6.0);
+    let x = pic.right() + 14.0;
+    let w = r.right() - x - PAD;
+    let col = if playing { accent() } else { text() };
+    let g = job_line(ui, &[(&t.title, bold(15.0), col)], w, 1);
+    g.put(ui, pos2(x, r.top() + 12.0), col);
+    let sub = if t.snipped { format!("{} · {}", t.artist, tl("30秒試聴")) } else { t.artist.clone() };
+    let g = one_line(ui, &sub, 14.0, dim(), w);
+    g.put(ui, pos2(x, r.top() + 34.0), dim());
+    // A small play triangle, then the numbers.
+    let y = r.top() + 62.0;
+    let tri = vec![pos2(x, y - 5.0), pos2(x, y + 5.0), pos2(x + 8.0, y)];
+    ui.painter().add(egui::Shape::convex_polygon(tri, dim(), egui::Stroke::NONE));
+    let stats = format!("{} · {}", soundpuff_core::fmt_count(t.plays), hms(t.duration_ms));
+    let g = one_line(ui, &stats, 13.0, dim(), w - 14.0);
+    g.put(ui, pos2(x + 14.0, y - g.size().y / 2.0), dim());
+    resp.clicked()
 }
 
 fn settings(app: &mut App, ui: &mut Ui) {

@@ -109,13 +109,34 @@ pub fn fonts(ctx: &egui::Context) {
     }
     // The rest: regular faces only (not bold, italic or the emoji fonts, which are drawn as
     // pictures instead), in name order so the result is the same each start.
+    #[cfg(not(target_os = "ios"))]
     let mut rest: Vec<String> = std::fs::read_dir("/system/fonts")
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
+    #[cfg(not(target_os = "ios"))]
     rest.sort();
+    // iOS: Core Text falls back across every system font, so the official app never shows a
+    // box; the same folders here, symbol fonts first (dingbats, crosses, stars and the like).
+    #[cfg(target_os = "ios")]
+    let rest: Vec<String> = {
+        let root = std::env::var("SIMULATOR_ROOT").unwrap_or_default();
+        let mut all = vec!["/System/Library/Fonts/Core/AppleSymbols.ttf".to_string(), "/System/Library/Fonts/Core/ZapfDingbats.ttf".to_string()];
+        for dir in ["Core", "UnicodeSupport", "LanguageSupport", "CoreAddition", "CoreUI"] {
+            let dir = format!("/System/Library/Fonts/{dir}");
+            let mut names: Vec<String> = std::fs::read_dir(format!("{root}{dir}"))
+                .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            names.sort();
+            all.extend(names.into_iter().map(|n| format!("{dir}/{n}")));
+        }
+        all
+    };
     for path in rest {
         let name = path.rsplit('/').next().unwrap_or("").to_string();
+        #[cfg(not(target_os = "ios"))]
         let regular = name.contains("Regular") && !name.contains("Italic") && !name.contains("Emoji") && (name.ends_with(".ttf") || name.ends_with(".otf"));
+        #[cfg(target_os = "ios")]
+        let regular = ["Bold", "bold", "Bol.", "Italic", "Ita.", "Emoji", "Light", "Black"].iter().all(|w| !name.contains(w)) && [".ttf", ".ttc", ".otf"].iter().any(|e| name.ends_with(e));
         if !regular || order.contains(&path) {
             continue;
         }
