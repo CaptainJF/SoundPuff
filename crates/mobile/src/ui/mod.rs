@@ -157,7 +157,11 @@ impl App {
         #[cfg(target_os = "android")]
         platform::android::set_ctx(&cc.egui_ctx);
         #[cfg(target_os = "ios")]
-        platform::ios::set_ctx(&cc.egui_ctx);
+        {
+            // After UIKit has started: the lock screen's buttons only take hold then.
+            platform::ios::set_ctx(&cc.egui_ctx);
+            platform::ios::init_audio();
+        }
         let settings = platform::Settings::load();
         themes::set(settings.theme.min(themes::ALL.len() - 1));
         soundpuff_core::i18n::set(settings.lang);

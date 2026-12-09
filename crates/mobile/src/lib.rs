@@ -38,7 +38,6 @@ pub fn ios_main() {
         // Safety: set once at start, before any other thread runs.
         unsafe { std::env::set_var("LANG", l.replace('-', "_")) };
     }
-    platform::ios::init_audio();
     platform::ios::full_screen_window();
     // Ask the GPU for only what it has: the simulator's Metal falls short of wgpu's defaults.
     let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();

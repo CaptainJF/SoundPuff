@@ -12,8 +12,8 @@ use std::time::Duration;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AnyThread, MainThreadMarker, msg_send};
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, msg_send};
 use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
 use objc2_foundation::{NSArray, NSHTTPCookie, NSMutableDictionary, NSNumber, NSString, NSURL, NSURLRequest};
 use objc2_media_player::{
@@ -204,7 +204,7 @@ fn read_token(mtm: MainThreadMarker, f: impl Fn(Option<String>) + 'static) {
     let cookies = unsafe { store(mtm).httpCookieStore() };
     let block = RcBlock::new(move |all: NonNull<NSArray<NSHTTPCookie>>| {
         let all = unsafe { all.as_ref() };
-        let tok = all.iter().find(|c| unsafe { c.name() }.to_string() == "oauth_token" && unsafe { c.domain() }.to_string().contains("soundcloud.com")).map(|c| unsafe { c.value() }.to_string());
+        let tok = all.iter().find(|c| c.name().to_string() == "oauth_token" && c.domain().to_string().contains("soundcloud.com")).map(|c| c.value().to_string());
         f(tok.filter(|t| !t.is_empty()));
     });
     unsafe { cookies.getAllCookies(&block) };
@@ -231,15 +231,21 @@ fn web_view(mtm: MainThreadMarker, url: &str) -> Retained<UIView> {
 
 /// Checks every half second whether the sign-in got its cookie; then closes the page.
 fn watch_login(mtm: MainThreadMarker) {
-    let open = LOGIN.with(|l| l.borrow().is_some());
-    if !open {
-        return;
+    // Swiped away: stop watching.
+    let shown = LOGIN.with(|l| l.borrow().as_ref().map(|vc| vc.presentingViewController().is_some()));
+    match shown {
+        None => return,
+        Some(false) => {
+            LOGIN.with(|l| *l.borrow_mut() = None);
+            return;
+        }
+        Some(true) => {}
     }
     read_token(mtm, |tok| {
         if let Some(t) = tok {
             let mtm = MainThreadMarker::new().unwrap();
             if let Some(vc) = LOGIN.with(|l| l.borrow_mut().take()) {
-                unsafe { vc.dismissViewControllerAnimated_completion(true, None) };
+                vc.dismissViewControllerAnimated_completion(true, None);
             }
             let _ = mtm;
             push_event(Event::Login(t));
@@ -280,7 +286,7 @@ objc2::define_class!(
         #[unsafe(method(cancel))]
         fn cancel(&self) {
             if let Some(vc) = LOGIN.with(|l| l.borrow_mut().take()) {
-                unsafe { vc.dismissViewControllerAnimated_completion(true, None) };
+                vc.dismissViewControllerAnimated_completion(true, None);
             }
         }
     }
@@ -310,7 +316,7 @@ pub fn refresh_token(old: &str) -> Option<String> {
     }
     let (tx, rx) = mpsc::channel::<String>();
     let old = old.to_string();
-    on_main(move |mtm| unsafe {
+    on_main(move |mtm| {
         let wv = web_view(mtm, "https://soundcloud.com/discover");
         HIDDEN.with(|h| *h.borrow_mut() = Some(wv));
         poll_refresh(tx, old, 60);
@@ -370,5 +376,3 @@ pub fn open_url(url: String) {
     });
 }
 
-#[allow(dead_code)]
-fn _unused(_: &ProtocolObject<dyn objc2::runtime::NSObjectProtocol>) {}
