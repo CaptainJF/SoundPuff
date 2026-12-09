@@ -8744,8 +8744,9 @@ fn window_chrome(ctx: &egui::Context, items_w: f32, left_notch: bool) {
             mesh.add_triangle(t0, t1, s1);
         }
         p.add(mesh);
-        // The left one (now playing's ⌄), mirrored.
-        if left_notch {
+        // The left one (now playing's ⌄), mirrored. Not on macOS: the traffic lights are
+        // there, and behind them and the ⌄ the backdrop shows through.
+        if left_notch && OWN_BUTTONS {
             let lb = Rect::from_min_max(s.min, pos2(snap(s.left() + traffic_lights(ctx).x + NOTCH_PAD_EDGE + NOTCH_BUTTON.x + NOTCH_PAD_IN), snap(s.top() + NOTCH_H)));
             p.rect_filled(lb, egui::CornerRadius { se: NOTCH_CURVE, ..Default::default() }, fill);
             let (k, c) = (lb.right_top(), pos2(lb.right() + NOTCH_FLARE, lb.top() + NOTCH_FLARE));
