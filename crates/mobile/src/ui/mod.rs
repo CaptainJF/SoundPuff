@@ -50,6 +50,8 @@ pub enum Msg {
     Home(Result<Vec<Shelf>, String>),
     Search(u64, Result<soundpuff_core::api::SearchAll, String>),
     List(usize, Result<Vec<Track>, String>),
+    /// A Trending-by-genre chip's tracks, by the chip's title.
+    Genre(String, Result<Vec<Track>, String>),
     Me(Result<User, String>),
     Likes(Result<Vec<Track>, String>),
     Playlists(Result<Vec<Playlist>, String>),
@@ -139,6 +141,9 @@ pub struct App {
     pub recent: Load<Vec<Card>>,
     pub liked: std::collections::HashSet<u64>,
     pub lib_tab: usize,
+    /// Trending by genre on Home: the chip picked, and each opened genre's tracks.
+    pub genre_pick: usize,
+    pub genre_tracks: std::collections::HashMap<String, Load<Vec<Track>>>,
     pub error: Option<(String, Instant)>,
     pub lyrics: Option<(u64, Load<Vec<Lyrics>>)>,
     /// The lyrics were scrolled by hand: they stop following the song until "back to now".
@@ -212,6 +217,8 @@ impl App {
             recent: Load::Idle,
             liked: Default::default(),
             lib_tab: 0,
+            genre_pick: 0,
+            genre_tracks: Default::default(),
             error: None,
             lyrics: None,
             lyr_free: false,
@@ -461,6 +468,9 @@ impl App {
                     if g == self.search_gen {
                         self.search = into_load(r);
                     }
+                }
+                Msg::Genre(g, r) => {
+                    self.genre_tracks.insert(g, into_load(r));
                 }
                 Msg::List(i, r) => {
                     if let Some(l) = self.lists.get_mut(i) {

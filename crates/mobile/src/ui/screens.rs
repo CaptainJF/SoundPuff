@@ -7,7 +7,7 @@ use soundpuff_core::themes;
 
 use super::nav::Screen;
 use super::style::*;
-use super::{App, Load};
+use super::{App, Load, Msg};
 use crate::platform;
 
 pub fn page(app: &mut App, ui: &mut Ui) {
@@ -96,6 +96,10 @@ fn home(app: &mut App, ui: &mut Ui) {
             ui.add_space(S_L);
             section_title(ui, &s.title);
             ui.add_space(S_M);
+            if s.urn.contains("trending-by-genre") {
+                genre_shelf(app, ui, s);
+                continue;
+            }
             hrow(ui, ("shelf", k), |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(PAD);
@@ -111,6 +115,90 @@ fn home(app: &mut App, ui: &mut Ui) {
         }
         ui.add_space(S_L);
     });
+}
+
+/// Trending by genre, as the official app: the genres as outlined chips, and under them the
+/// picked genre's tracks three to a column, the columns side by side with the next peeking in.
+fn genre_shelf(app: &mut App, ui: &mut Ui, s: &soundpuff_core::api::Shelf) {
+    let ctx = ui.ctx().clone();
+    if s.items.is_empty() {
+        return;
+    }
+    app.genre_pick = app.genre_pick.min(s.items.len() - 1);
+    // The chips.
+    let gold = egui::Color32::from_rgb(242, 196, 64);
+    let mut picked = None;
+    hrow(ui, "genre-chips", |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            for (k, c) in s.items.iter().enumerate() {
+                let on = k == app.genre_pick;
+                let g = ui.painter().layout_no_wrap(c.title.clone(), bold(14.0), text());
+                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 36.0, 36.0), Sense::click());
+                ui.painter().rect_stroke(r.shrink(1.0), 18.0, egui::Stroke::new(1.5, if on { gold } else { faint() }), egui::StrokeKind::Inside);
+                ui.painter().galley(r.center() - g.size() / 2.0, g, if on { gold } else { text() });
+                if resp.clicked() {
+                    picked = Some(k);
+                }
+                ui.add_space(10.0);
+            }
+            ui.add_space(PAD);
+        });
+    });
+    if let Some(k) = picked {
+        app.genre_pick = k;
+    }
+    ui.add_space(S_M);
+    // Its tracks, fetched the first time it's picked.
+    let c = &s.items[app.genre_pick];
+    if !app.genre_tracks.contains_key(&c.title) {
+        app.genre_tracks.insert(c.title.clone(), Load::Loading);
+        let (title, target) = (c.title.clone(), c.target.clone());
+        app.spawn(&ctx, move |a| a.card_tracks(&target), move |r| Msg::Genre(title, r));
+    }
+    let load = &app.genre_tracks[&c.title];
+    if !matches!(load, Load::Ready(_)) {
+        status(ui, load);
+        return;
+    }
+    let list = load.ready().cloned().unwrap_or_default();
+    let shown = &list[..list.len().min(18)];
+    let playing = app.snap().track.map(|t| t.id);
+    const ROW: f32 = 68.0;
+    let col_w = ui.available_width() - PAD * 2.0 - 36.0;
+    let mut play = None;
+    hrow(ui, ("genre-tracks", app.genre_pick), |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(PAD);
+            for (ci, col) in shown.chunks(3).enumerate() {
+                let (r, _) = ui.allocate_exact_size(vec2(col_w, ROW * 3.0), Sense::hover());
+                for (ri, t) in col.iter().enumerate() {
+                    let row = Rect::from_min_size(pos2(r.left(), r.top() + ROW * ri as f32), vec2(col_w, ROW));
+                    let resp = ui.interact(row, ui.scope_id().with(("gt", ci, ri)), Sense::click());
+                    if resp.is_pointer_button_down_on() {
+                        ui.painter().rect_filled(row, 6.0, faint().gamma_multiply(0.2));
+                    }
+                    let pic = Rect::from_min_size(pos2(row.left(), row.top() + 6.0), vec2(56.0, 56.0));
+                    cover(app, ui, pic, t.artwork.as_deref(), 4.0);
+                    let x = pic.right() + 12.0;
+                    let w = row.right() - x - 8.0;
+                    let col_c = if playing == Some(t.id) { accent() } else { text() };
+                    let g = job_line(ui, &[(&t.title, bold(15.0), col_c)], w, 1);
+                    g.put(ui, pos2(x, row.top() + 14.0), col_c);
+                    let g = one_line(ui, &t.artist, 14.0, dim(), w);
+                    g.put(ui, pos2(x, row.top() + 36.0), dim());
+                    if resp.clicked() {
+                        play = Some(ci * 3 + ri);
+                    }
+                }
+                ui.add_space(S_M);
+            }
+            ui.add_space(PAD);
+        });
+    });
+    if let Some(i) = play {
+        app.play_list(&ctx, list, i);
+    }
 }
 
 /// A section's title: large and bold, on the page's left margin.
