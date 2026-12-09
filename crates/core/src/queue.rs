@@ -42,6 +42,13 @@ impl<T: Clone> Queue<T> {
         self.items = items;
     }
 
+    /// The same queue with fuller copies of its items (same order, same place).
+    pub fn refill(&mut self, items: Vec<T>) {
+        if items.len() == self.items.len() {
+            self.items = items;
+        }
+    }
+
     pub fn items(&self) -> &[T] {
         &self.items
     }

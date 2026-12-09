@@ -32,6 +32,10 @@ pub struct Playback {
     /// Songs that failed in a row (to stop skipping through a queue with no connection).
     failures: u32,
     repaint: Option<egui::Context>,
+    /// Where to start the restored song (the last one, as left), until it's played.
+    resume: Option<(u64, f64)>,
+    /// What was last written to disk (so it's written only when it changed).
+    saved: (u64, u64),
 }
 
 pub type Shared = Arc<Mutex<Playback>>;
@@ -59,8 +63,11 @@ impl Playback {
                 notice: None,
                 failures: 0,
                 repaint: None,
+                resume: None,
+                saved: (0, 0),
             })
         });
+        lock(&pb).restore();
         let w = Arc::downgrade(&pb);
         std::thread::Builder::new()
             .name("playback".into())
@@ -84,6 +91,7 @@ impl Playback {
         for a in platform::take_media() {
             self.media(a);
         }
+        self.save();
         if self.song.as_ref().is_some_and(|s| s.ended()) && self.loading.is_none() {
             self.song = None;
             match self.queue.ended() {
@@ -134,6 +142,9 @@ impl Playback {
         if let Some(p) = &self.player {
             p.stop();
         }
+        if self.resume.is_some_and(|(id, _)| id != t.id) {
+            self.resume = None;
+        }
         self.loading = Some((t.id, Instant::now()));
         self.paused = false;
         self.paused_by_focus = false;
@@ -156,6 +167,9 @@ impl Playback {
         match r {
             Ok(song) => {
                 self.failures = 0;
+                if let Some((_, at)) = self.resume.take().filter(|(id, _)| *id == t.id) {
+                    song.seek(at);
+                }
                 if let Some(p) = &self.player {
                     p.start(song.clone());
                     p.set_paused(false);
@@ -235,12 +249,86 @@ impl Playback {
     pub fn seek(&mut self, secs: f64) {
         if let Some(s) = &self.song {
             s.seek(secs);
+        } else if let Some((_, at)) = &mut self.resume {
+            *at = secs.max(0.0);
         }
         self.tell_system();
     }
 
     pub fn position(&self) -> f64 {
-        self.song.as_ref().map_or(0.0, |s| s.position())
+        match &self.song {
+            Some(s) => s.position(),
+            None => self.resume.map_or(0.0, |(_, at)| at),
+        }
+    }
+
+    fn last_file() -> std::path::PathBuf {
+        soundpuff_core::cache_root().join("last-play.json")
+    }
+
+    /// Writes the queue, its place and the time into the song, when they changed
+    /// (whole seconds), so the next start shows the same song where it was left.
+    fn save(&mut self) {
+        let Some(i) = self.queue.index() else { return };
+        let Some(t) = self.queue.current() else { return };
+        let key = (t.id, self.position() as u64);
+        if key == self.saved {
+            return;
+        }
+        self.saved = key;
+        let ids: Vec<u64> = self.queue.items().iter().map(|t| t.id).collect();
+        let j = serde_json::json!({
+            "ids": ids, "index": i, "pos": self.position(),
+            "cur": { "id": t.id, "title": t.title, "artist": t.artist, "artwork": t.artwork, "duration_ms": t.duration_ms },
+        });
+        let _ = std::fs::create_dir_all(soundpuff_core::cache_root());
+        let _ = std::fs::write(Self::last_file(), j.to_string());
+    }
+
+    /// The last song, shown paused where it was left; the queue's details (and the song's
+    /// permit to stream) come from one request in the background.
+    fn restore(&mut self) {
+        let Ok(text) = std::fs::read_to_string(Self::last_file()) else { return };
+        let Ok(j) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+        let ids: Vec<u64> = j["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).collect()).unwrap_or_default();
+        let index = j["index"].as_u64().unwrap_or(0) as usize;
+        if index >= ids.len() {
+            return;
+        }
+        let c = &j["cur"];
+        let items: Vec<Track> = ids
+            .iter()
+            .map(|&id| {
+                if id == ids[index] {
+                    Track {
+                        id,
+                        title: c["title"].as_str().unwrap_or("").into(),
+                        artist: c["artist"].as_str().unwrap_or("").into(),
+                        artwork: c["artwork"].as_str().map(String::from),
+                        duration_ms: c["duration_ms"].as_u64().unwrap_or(0),
+                        ..Default::default()
+                    }
+                } else {
+                    Track { id, ..Default::default() }
+                }
+            })
+            .collect();
+        let pos = j["pos"].as_f64().unwrap_or(0.0);
+        self.queue.play_queue(items, index);
+        self.paused = true;
+        self.resume = Some((ids[index], pos));
+        self.saved = (ids[index], pos as u64);
+        let (api, me) = (self.api.clone(), self.me.clone());
+        std::thread::spawn(move || {
+            let Ok(full) = api.tracks_by_ids(&ids) else { return };
+            let Some(pb) = me.upgrade() else { return };
+            let mut pb = lock(&pb);
+            // Only if it's still that queue (nothing else was started meanwhile).
+            if full.len() == ids.len() && pb.queue.items().iter().map(|t| t.id).eq(ids.iter().copied()) {
+                pb.queue.refill(full);
+                pb.repaint();
+            }
+        });
     }
 
     fn tell_system(&self) {

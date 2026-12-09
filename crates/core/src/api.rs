@@ -14,7 +14,7 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 const SITE: &str = "https://soundcloud.com/";
 pub const API: &str = "https://api-v2.soundcloud.com";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Track {
     pub id: u64,
     pub title: String,
@@ -61,7 +61,7 @@ pub struct Comment {
     pub who: User,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct User {
     pub id: u64,
     pub name: String,
