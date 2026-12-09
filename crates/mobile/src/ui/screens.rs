@@ -170,7 +170,8 @@ fn genre_shelf(app: &mut App, ui: &mut Ui, s: &soundpuff_core::api::Shelf) {
     // and the list moves a column at a time. Rows 64 pt apart, 47 pt covers, the text 12 pt on.
     const ROW: f32 = 64.0;
     const ART: f32 = 47.0;
-    let stride = ui.available_width() - 43.0;
+    // The screen's width, not the page's (which something wide could stretch).
+    let stride = ui.clip_rect().width().min(ui.available_width()) - 43.0;
     let col_w = stride - PAD;
     let mut play = None;
     hrow_snap(ui, ("genre-tracks", app.genre_pick), Some(stride), |ui| {
@@ -211,10 +212,12 @@ fn genre_shelf(app: &mut App, ui: &mut Ui, s: &soundpuff_core::api::Shelf) {
 
 /// A section's title: large and bold, on the page's left margin.
 fn section_title(ui: &mut Ui, title: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(PAD);
-        ui.label(RichText::new(title).font(bold(22.0)).color(text()));
-    });
+    // Wrapped to the screen: a long one ("Mixed for <a long name>") laid out on one line made
+    // the whole page wider than the screen, and rows sized from it ran off the edge.
+    let w = ui.clip_rect().width().min(ui.available_width()) - PAD * 2.0;
+    let g = job_line(ui, &[(title, bold(22.0), text())], w, 2);
+    let (r, _) = ui.allocate_exact_size(vec2(w + PAD * 2.0, g.size().y), Sense::hover());
+    g.put(ui, pos2(r.left() + PAD, r.top()), text());
 }
 
 /// Home's top row: the account's picture on the left (or the app's name), settings on the right.
