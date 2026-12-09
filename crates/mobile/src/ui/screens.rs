@@ -760,14 +760,14 @@ fn tracks(app: &mut App, ui: &mut Ui, list: &[Track], salt: &str) {
 fn search(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     header(ui, tl("検索"), None);
-    // The box. On Android a real text field lies over it (every keyboard and IME works, no
+    // The box. On Android and iOS a real text field lies over it (every keyboard and IME works, no
     // dialog); elsewhere a tap asks for the text.
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
     let field = r.shrink2(vec2(PAD, 4.0));
     ui.painter().rect_filled(field, 22.0, rgb(themes::current().menu));
     soundpuff_core::icons::paint(ui.painter(), soundpuff_core::icons::SEARCH, pos2(field.left() + 26.0, field.center().y), 18.0, faint());
     let input = Rect::from_min_max(pos2(field.left() + 46.0, field.top()), pos2(field.right() - 16.0, field.bottom()));
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
         let ppp = ctx.pixels_per_point();
         let argb = |c: egui::Color32| u32::from_be_bytes([255, c.r(), c.g(), c.b()]);
         platform::search_field(platform::FieldSpec {

@@ -210,6 +210,7 @@ pub fn search_field(spec: FieldSpec) {
         return;
     }
     on_android!(android::search_field(&spec));
+    on_ios!(ios::search_field(spec.clone()));
     *shown = Some(spec);
 }
 
@@ -220,6 +221,7 @@ pub fn end_frame(covered: bool) {
     let mut shown = FIELD_SHOWN.lock().unwrap();
     if (!drawn || covered) && shown.is_some() {
         on_android!(android::call_void("hideSearchField", "(Landroid/app/Activity;)V", &[]));
+        on_ios!(ios::hide_search_field());
         *shown = None;
     }
 }

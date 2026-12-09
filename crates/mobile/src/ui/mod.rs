@@ -639,6 +639,10 @@ impl eframe::App for App {
         }
         // The search field (a real Android one) goes when the search screen isn't showing.
         platform::end_frame(self.nav.player_open() || self.add_pick.is_some());
+        #[cfg(target_os = "ios")]
+        if platform::ios::needs_ticks() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         if self.add_pick.is_some() {
             self.add_sheet(ui, full, safe);
         }

@@ -70,6 +70,6 @@ iPhone の AltStore から ipa を入れる。同じ Wi-Fi なら 7日ごとの�
   ロック画面とコントロールセンターでの曲名表示と再生・一時停止・前後の曲・シーク。
 - 流れる背景は iOS では `crates/core/src/backdrop_wgpu.rs`（GL 版と同じ中身を WGSL にしたもの）で描く。
 - ロック画面にジャケット画像も出す（t500x500 を取ってきて MPMediaItemArtwork に渡す）。
+- 検索欄は Android と同じく、画面上に本物の入力欄（UITextField）を重ねて直接入力する（日本語入力も OS のまま使える）。
 - まだ: 
-  検索欄は Android のような画面上の入力欄ではなく、タップすると入力ダイアログが出る。
   アプリ内のアップデート通知は Android の apk 向けなので iOS では出さない。

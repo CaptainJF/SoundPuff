@@ -48,6 +48,17 @@ pub fn repaint() {
     }
 }
 
+/// While the keyboard or something of UIKit's is up (the search field, a dialog, the
+/// sign-in page), winit draws nothing when asked from outside a frame, so what those send
+/// back would wait for the next touch. Then the page keeps a slow tick going instead.
+pub fn needs_ticks() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    // The field on show: a tap on it goes to UIKit, not winit, so no frame follows that either.
+    let typing = FIELD.with(|f| f.borrow().as_ref().is_some_and(|(tf, _)| !tf.isHidden()));
+    let covered = key_window(mtm).and_then(|w| w.rootViewController()).is_some_and(|vc| vc.presentedViewController().is_some());
+    typing || covered
+}
+
 fn on_main(f: impl FnOnce(MainThreadMarker) + Send + 'static) {
     if let Some(mtm) = MainThreadMarker::new() {
         f(mtm);
@@ -351,6 +362,14 @@ objc2::define_class!(
                 vc.dismissViewControllerAnimated_completion(true, None);
             }
         }
+
+        /// The search field's Search key: run it, drop the keyboard.
+        #[unsafe(method(submit:))]
+        fn submit(&self, field: &UITextField) {
+            let text = field.text().map(|t| t.to_string()).unwrap_or_default();
+            field.resignFirstResponder();
+            push_event(Event::Text(text));
+        }
     }
 );
 
@@ -438,3 +457,75 @@ pub fn open_url(url: String) {
     });
 }
 
+
+thread_local! {
+    /// The search screen's text field, a real UIKit one laid over the bar, and its target.
+    static FIELD: RefCell<Option<(Retained<UITextField>, Retained<CancelTarget>)>> = const { RefCell::new(None) };
+}
+
+fn color(argb: u32) -> Retained<AnyObject> {
+    let [_, r, g, b] = argb.to_be_bytes();
+    let cls = objc2::class!(UIColor);
+    unsafe { msg_send![cls, colorWithRed: r as f64 / 255.0, green: g as f64 / 255.0, blue: b as f64 / 255.0, alpha: 1.0f64] }
+}
+
+/// Shows (or moves) the search field over `spec.rect` (pixels), as Android does.
+pub fn search_field(spec: super::FieldSpec) {
+    on_main(move |mtm| unsafe {
+        let Some(win) = key_window(mtm) else { return };
+        let screen: Retained<AnyObject> = msg_send![objc2::class!(UIScreen), mainScreen];
+        let scale: f64 = msg_send![&*screen, scale];
+        let scale = if scale > 0.0 { scale } else { 3.0 };
+        let field = FIELD.with(|f| {
+            if let Some((tf, _)) = f.borrow().as_ref() {
+                return tf.clone();
+            }
+            let tf = UITextField::new(mtm);
+            tf.setClearButtonMode(objc2_ui_kit::UITextFieldViewMode::WhileEditing);
+            let _: () = msg_send![&*tf, setReturnKeyType: 6isize]; // Search
+            let _: () = msg_send![&*tf, setAutocorrectionType: 1isize]; // No
+            let _: () = msg_send![&*tf, setAutocapitalizationType: 0isize]; // None
+            let target = CancelTarget::new(mtm);
+            // UIControlEventEditingDidEndOnExit: the Return key.
+            tf.addTarget_action_forControlEvents(Some(&target), objc2::sel!(submit:), objc2_ui_kit::UIControlEvents(1 << 19));
+            win.addSubview(&tf);
+            *f.borrow_mut() = Some((tf.clone(), target));
+            tf
+        });
+        let [x, y, w, h] = spec.rect;
+        let frame = objc2_core_foundation::CGRect::new(
+            objc2_core_foundation::CGPoint::new(x as f64 / scale, y as f64 / scale),
+            objc2_core_foundation::CGSize::new(w as f64 / scale, h as f64 / scale),
+        );
+        field.setFrame(frame);
+        let font: Retained<AnyObject> = msg_send![objc2::class!(UIFont), systemFontOfSize: spec.size_px as f64 / scale];
+        let _: () = msg_send![&*field, setFont: &*font];
+        let _: () = msg_send![&*field, setTextColor: &*color(spec.color)];
+        let _: () = msg_send![&*field, setTintColor: &*color(spec.color)];
+        // The hint in the page's own faint colour.
+        let attrs: Retained<NSMutableDictionary<NSString, AnyObject>> = NSMutableDictionary::new();
+        let _: () = msg_send![&*attrs, setObject: &*color(spec.hint_color), forKey: &*NSString::from_str("NSColor")];
+        let _: () = msg_send![&*attrs, setObject: &*font, forKey: &*NSString::from_str("NSFont")];
+        let cls = objc2::class!(NSAttributedString);
+        let a: objc2::rc::Allocated<AnyObject> = msg_send![cls, alloc];
+        let hint: Retained<AnyObject> = msg_send![a, initWithString: &*NSString::from_str(&spec.hint), attributes: &*attrs];
+        let _: () = msg_send![&*field, setAttributedPlaceholder: &*hint];
+        if !field.isFirstResponder() && field.text().map(|t| t.to_string()).unwrap_or_default() != spec.text {
+            field.setText(Some(&NSString::from_str(&spec.text)));
+        }
+        field.setHidden(false);
+        win.bringSubviewToFront(&field);
+    });
+}
+
+/// Hides the search field (another screen, or something drawn over it).
+pub fn hide_search_field() {
+    on_main(|_| {
+        FIELD.with(|f| {
+            if let Some((tf, _)) = f.borrow().as_ref() {
+                tf.resignFirstResponder();
+                tf.setHidden(true);
+            }
+        });
+    });
+}
