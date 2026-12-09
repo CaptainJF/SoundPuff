@@ -2137,6 +2137,9 @@ impl App {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
         // Its empty space moves the window (there's no title bar); what's on it is above.
         window_drag(ui, bar, "top-drag");
+        // On macOS, what's on it starts after the traffic lights.
+        let lights = traffic_lights(&ctx).x;
+        let bar = Rect::from_min_max(pos2(bar.left().max(lights), bar.top()), bar.max);
         let p = ui.painter().clone();
         let cy = bar.center().y;
 
@@ -8310,6 +8313,11 @@ impl eframe::App for App {
         let items_w = if np_notches { self.np_notch_w } else if self.me.is_some() { NOTCH_BUTTON.x + bell_t * (NOTCH_BUTTON.x + NOTCH_GAP) } else { NOTCH_BUTTON.x };
         if !self.fullscreen {
             window_chrome(ui.ctx(), items_w, np_notches);
+            // macOS puts them back where it likes after resizing and leaving full screen.
+            #[cfg(target_os = "macos")]
+            if !self.mini {
+                mac_place_traffic_lights();
+            }
         }
     }
 }
@@ -8376,11 +8384,18 @@ const BUTTONS_W: f32 = if OWN_BUTTONS { 3.0 * NOTCH_BUTTON.x + 2.0 * NOTCH_GAP }
 /// The gap (and line) between a page's buttons and the window's; none without them.
 const BUTTONS_SEP: f32 = if OWN_BUTTONS { NOTCH_SEP } else { 0.0 };
 
+/// Where the traffic lights go on macOS: from the left, apart, and the line they're
+/// centred on (the top bar's middle).
+const TRAFFIC_LIGHTS_LEFT: f64 = 20.0;
+const TRAFFIC_LIGHTS_STEP: f64 = 20.0;
+const TRAFFIC_LIGHTS_RIGHT: f32 = 20.0 + 2.0 * 20.0 + 14.0;
+const TRAFFIC_LIGHTS_MID: f64 = 31.0;
+
 /// Room kept at the top left for macOS's traffic lights: (width, height). None elsewhere,
 /// nor in full screen, where they're gone.
 fn traffic_lights(ctx: &egui::Context) -> Vec2 {
     if cfg!(target_os = "macos") && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
-        vec2(76.0, 24.0)
+        vec2(TRAFFIC_LIGHTS_RIGHT + 14.0, 50.0)
     } else {
         Vec2::ZERO
     }
@@ -8587,6 +8602,39 @@ fn window_chrome(ctx: &egui::Context, items_w: f32, left_notch: bool) {
             }
         }
     });
+}
+
+/// The traffic lights centred on the top bar's middle line, a little in from the left.
+#[cfg(target_os = "macos")]
+fn mac_place_traffic_lights() {
+    use objc2_app_kit::{NSApplication, NSWindowButton};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    for w in NSApplication::sharedApplication(mtm).windows().iter() {
+        if w.title().to_string() != "SoundPuff" {
+            continue;
+        }
+        let Some(close) = w.standardWindowButton(NSWindowButton::CloseButton) else { continue };
+        // The buttons' bar, the container it fills, and the window's frame view.
+        // SAFETY: plain view-hierarchy reads on the main thread.
+        let Some(container) = (unsafe { close.superview().and_then(|b| b.superview()) }) else { continue };
+        let Some(frame_view) = (unsafe { container.superview() }) else { continue };
+        let h = TRAFFIC_LIGHTS_MID * 2.0;
+        let top = frame_view.frame().size.height - h;
+        let cf = container.frame();
+        if (cf.size.height - h).abs() > 0.5 || (cf.origin.y - top).abs() > 0.5 {
+            container.setFrame(NSRect::new(NSPoint::new(cf.origin.x, top), NSSize::new(cf.size.width, h)));
+        }
+        for (i, b) in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].into_iter().enumerate() {
+            if let Some(btn) = w.standardWindowButton(b) {
+                let f = btn.frame();
+                let at = NSPoint::new(TRAFFIC_LIGHTS_LEFT + i as f64 * TRAFFIC_LIGHTS_STEP, (h - f.size.height) / 2.0);
+                if (f.origin.x - at.x).abs() > 0.5 || (f.origin.y - at.y).abs() > 0.5 {
+                    btn.setFrameOrigin(at);
+                }
+            }
+        }
+    }
 }
 
 /// Hides (or shows again) the traffic lights of SoundPuff's window: the mini player has
