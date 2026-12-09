@@ -1396,7 +1396,7 @@ pub fn vscroll(ctx: &egui::Context) -> egui::ScrollArea {
     // Room at the end for what floats over the page's bottom (iOS: the tab bar, the mini player).
     #[allow(deprecated)]
     let pad: f32 = ctx.data(|d| d.get_temp(egui::Id::new("bottom-pad"))).unwrap_or(0.0);
-    egui::ScrollArea::vertical().scroll_source(ScrollSource { drag, ..Default::default() }).content_margin(egui::Margin { bottom: pad.clamp(0.0, 127.0) as i8, ..Default::default() })
+    egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).scroll_source(ScrollSource { drag, ..Default::default() }).content_margin(egui::Margin { bottom: pad.clamp(0.0, 127.0) as i8, ..Default::default() })
 }
 
 /// A row that scrolls sideways, as on iOS and Android: a drag picks its direction in its first
@@ -1414,7 +1414,7 @@ fn hrow_snap<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, page: O
     #[allow(deprecated)]
     let key = ui.id().with(("hrow", &id));
     let (mut off, mut vel, mut vvel, mut start, mut settle): (f32, f32, f32, f32, Option<f32>) = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
-    let out = egui::ScrollArea::horizontal().id_salt(id).scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }).horizontal_scroll_offset(off).show(ui, add);
+    let out = egui::ScrollArea::horizontal().id_salt(id).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }).horizontal_scroll_offset(off).show(ui, add);
     let max = (out.content_size.x - out.inner_rect.width()).max(0.0);
     let (down, origin, delta, dt) = ctx.input(|i| (i.pointer.any_down(), i.pointer.press_origin(), i.pointer.delta(), i.stable_dt.clamp(0.001, 0.05)));
     // The row's own band: `inner_rect` runs on to the bottom of the page.
