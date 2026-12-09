@@ -326,7 +326,7 @@ impl App {
             }
             1 => {
                 self.playlists = Load::Loading;
-                self.spawn(ctx, |a| a.my_playlists(), Msg::Playlists);
+                self.spawn(ctx, move |a| a.my_playlists_with_art(me), Msg::Playlists);
             }
             2 => {
                 self.following = Load::Loading;

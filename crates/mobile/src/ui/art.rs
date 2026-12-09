@@ -13,6 +13,9 @@ const PARALLEL: usize = 6;
 #[derive(Default)]
 pub struct Art {
     tex: HashMap<String, TextureHandle>,
+    /// The same, shrunk on the CPU for small rows: the GPU here has no mipmaps, so a big
+    /// picture drawn small would come out grainy.
+    tex_small: HashMap<String, TextureHandle>,
     /// A tiny blurred copy and its brightness, for the backdrop behind the pages.
     small: HashMap<String, (Arc<ColorImage>, f32)>,
     failed: HashSet<String>,
@@ -21,11 +24,17 @@ pub struct Art {
 }
 
 pub enum ArtMsg {
-    Done(String, Option<(ColorImage, ColorImage)>),
+    Done(String, Option<(ColorImage, ColorImage, ColorImage)>),
 }
 
 impl Art {
     /// The picture for `url` if it's here; otherwise it's asked for (once) and None.
+    /// As `get`, the copy that suits being drawn `px` pixels across.
+    pub fn get_sized(&mut self, url: &str, px: f32) -> Option<&TextureHandle> {
+        self.get(url)?;
+        if px <= SMALL as f32 * 1.1 { self.tex_small.get(url).or(self.tex.get(url)) } else { self.tex.get(url) }
+    }
+
     pub fn get(&mut self, url: &str) -> Option<&TextureHandle> {
         if !self.tex.contains_key(url) && !self.failed.contains(url) && !self.pending.contains(url) && !self.waiting.iter().any(|w| w == url) {
             self.waiting.push(url.to_string());
@@ -60,12 +69,13 @@ impl Art {
         let ArtMsg::Done(url, img) = msg;
         self.pending.remove(&url);
         match img {
-            Some((img, small)) => {
+            Some((img, small, thumb)) => {
+                let ts = ctx.load_texture(format!("art-s:{url}"), thumb, TextureOptions::LINEAR);
+                self.tex_small.insert(url.clone(), ts);
                 let n = small.pixels.len().max(1) as f32;
                 let luma = small.pixels.iter().map(|c| 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32).sum::<f32>() / n / 255.0;
                 self.small.insert(url.clone(), (Arc::new(small), luma));
-                // Mipmapped: a 300 px cover drawn at 47 pt stays smooth instead of grainy.
-                let t = ctx.load_texture(format!("art:{url}"), img, TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)));
+                let t = ctx.load_texture(format!("art:{url}"), img, TextureOptions::LINEAR);
                 self.tex.insert(url, t);
             }
             None => {
@@ -79,13 +89,17 @@ impl Art {
 /// screen and is kept sharp; covers and photos are small on screen.
 pub fn max_side(url: &str) -> u32 {
     // Asked for at 500 (a list's or the player's big cover): kept at 500, not blown up from 300.
-    if url.contains("/visuals-") { 2048 } else if url.contains("t500x500") { 500 } else { 300 }
+    if url.contains("/visuals-") { 2048 } else { 500 }
 }
 
 /// The picture at `url`, at most `max_side` px across (artwork URLs ask for 300 already).
-fn fetch(api: &Api, url: &str) -> Option<(ColorImage, ColorImage)> {
+/// The small copy's size (px): a row's cover, 72 pt on a 3x screen.
+const SMALL: u32 = 220;
+
+fn fetch(api: &Api, url: &str) -> Option<(ColorImage, ColorImage, ColorImage)> {
     let max = max_side(url);
-    let url = url.replace("-large.", "-t300x300.");
+    // SoundCloud's 300 px copies are compressed hard; the 500 px ones are clean.
+    let url = url.replace("-large.", "-t500x500.").replace("-t300x300.", "-t500x500.");
     // Kept on disk: the next start draws it without the network (and its data).
     let file = art_dir().join(format!("{:016x}", {
         use std::hash::{Hash, Hasher};
@@ -103,11 +117,14 @@ fn fetch(api: &Api, url: &str) -> Option<(ColorImage, ColorImage)> {
         }
     };
     let img = image::load_from_memory(&bytes).ok()?;
-    let img = if img.width().max(img.height()) > max { img.thumbnail(max, max) } else { img };
+    // Shrunk with Lanczos (sharp, no grain), not the GPU's plain sampling.
+    use image::imageops::FilterType;
+    let img = if img.width().max(img.height()) > max { img.resize(max, max, FilterType::Lanczos3) } else { img };
+    let thumb = if img.width().max(img.height()) > SMALL { img.resize(SMALL, SMALL, FilterType::Lanczos3) } else { img.clone() };
     let small = image::imageops::blur(&img.thumbnail(48, 48).to_rgba8(), 2.0);
     let rgba = img.to_rgba8();
     let to = |b: &image::RgbaImage| ColorImage::from_rgba_unmultiplied([b.width() as usize, b.height() as usize], b.as_raw());
-    Some((to(&rgba), to(&small)))
+    Some((to(&rgba), to(&small), to(&thumb.to_rgba8())))
 }
 
 fn art_dir() -> std::path::PathBuf {

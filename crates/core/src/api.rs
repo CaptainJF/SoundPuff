@@ -750,6 +750,22 @@ impl Api {
         self.page(&format!("{API}/users/{user_id}/track_likes?limit=40&linked_partitioning=1"))
     }
 
+    /// `my_playlists`, with pictures for the account's own lists that have none of their
+    /// own: the library's answer carries no tracks, the profile's (one more request) does, so
+    /// those show their first track's cover, as on soundcloud.com.
+    pub fn my_playlists_with_art(&self, me: u64) -> Result<Vec<Playlist>> {
+        let mut lists = self.my_playlists()?;
+        if lists.iter().any(|p| p.artwork.is_none()) {
+            if let Ok(own) = self.user_playlists(me) {
+                let art: std::collections::HashMap<u64, String> = own.into_iter().filter_map(|p| Some((p.id, p.artwork?))).collect();
+                for p in lists.iter_mut().filter(|p| p.artwork.is_none()) {
+                    p.artwork = art.get(&p.id).cloned();
+                }
+            }
+        }
+        Ok(lists)
+    }
+
     /// The account's playlists: its own and the ones it liked.
     pub fn my_playlists(&self) -> Result<Vec<Playlist>> {
         let j = self.get(&format!("{API}/me/library/all?limit=50&linked_partitioning=1"))?;

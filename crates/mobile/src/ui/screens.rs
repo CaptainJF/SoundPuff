@@ -529,7 +529,8 @@ fn fmt_len(ms: u64) -> String {
 
 /// The picture at `url` cropped to fill `r` (not stretched).
 fn cover_fill(app: &mut App, ui: &Ui, r: Rect, url: Option<&str>, round: f32) {
-    let tex = url.and_then(|u| app.art.get(u).cloned());
+    let px = r.width().max(r.height()) * ui.ctx().pixels_per_point();
+    let tex = url.and_then(|u| app.art.get_sized(u, px).cloned());
     let Some(t) = tex else {
         ui.painter().rect_filled(r, round, faint().gamma_multiply(0.35));
         return;
@@ -896,7 +897,8 @@ fn card(app: &mut App, ui: &mut Ui, c: &Card) -> bool {
 
 /// The picture at `url` in `r`, or a plain square while it loads.
 pub fn cover(app: &mut App, ui: &Ui, r: Rect, url: Option<&str>, round: f32) {
-    let tex = url.and_then(|u| app.art.get(u).cloned());
+    let px = r.width().max(r.height()) * ui.ctx().pixels_per_point();
+    let tex = url.and_then(|u| app.art.get_sized(u, px).cloned());
     match tex {
         Some(t) => {
             egui::Image::new(&t).corner_radius(round).paint_at(ui, r);
