@@ -19,6 +19,9 @@ pub struct Art {
     /// A tiny blurred copy and its brightness, for the backdrop behind the pages.
     small: HashMap<String, (Arc<ColorImage>, f32)>,
     failed: HashSet<String>,
+    /// When each picture was last asked for (a frame count), to let go of the oldest.
+    used: HashMap<String, u64>,
+    tick: u64,
     pending: HashSet<String>,
     waiting: Vec<String>,
 }
@@ -31,19 +34,48 @@ impl Art {
     /// The picture for `url` if it's here; otherwise it's asked for (once) and None.
     /// As `get`, the copy that suits being drawn `px` pixels across.
     pub fn get_sized(&mut self, url: &str, px: f32) -> Option<&TextureHandle> {
-        self.get(url)?;
-        if px <= SMALL as f32 * 1.1 { self.tex_small.get(url).or(self.tex.get(url)) } else { self.tex.get(url) }
+        if px <= SMALL as f32 * 1.1 && self.tex_small.contains_key(url) {
+            // The small copy is enough (and may be all that's kept).
+            self.used.insert(url.to_string(), self.tick);
+            return self.tex_small.get(url);
+        }
+        self.get(url)
     }
 
     pub fn get(&mut self, url: &str) -> Option<&TextureHandle> {
+        self.used.insert(url.to_string(), self.tick);
         if !self.tex.contains_key(url) && !self.failed.contains(url) && !self.pending.contains(url) && !self.waiting.iter().any(|w| w == url) {
             self.waiting.push(url.to_string());
         }
         self.tex.get(url)
     }
 
+    /// Lets go of the pictures not drawn for longest once there are too many (GPU memory):
+    /// a large copy is 1 MB, a small one 0.2 MB. One let go comes back from the disk cache.
+    fn trim(&mut self) {
+        const BIG: usize = 40;
+        const SMALL_KEPT: usize = 250;
+        let mut drop = |map: &mut HashMap<String, TextureHandle>, keep: usize, used: &HashMap<String, u64>| {
+            if map.len() <= keep {
+                return Vec::new();
+            }
+            let mut by_age: Vec<(u64, String)> = map.keys().map(|k| (used.get(k).copied().unwrap_or(0), k.clone())).collect();
+            by_age.sort();
+            let n = map.len() - keep;
+            by_age.into_iter().take(n).map(|(_, k)| { map.remove(&k); k }).collect()
+        };
+        drop(&mut self.tex, BIG, &self.used);
+        for k in drop(&mut self.tex_small, SMALL_KEPT, &self.used) {
+            self.small.remove(&k);
+        }
+    }
+
     /// Starts what's waiting, newest first (what was just scrolled to).
     pub fn pump(&mut self, api: &Arc<Api>, tx: &Sender<super::Msg>, ctx: &egui::Context) {
+        self.tick += 1;
+        if self.tick % 60 == 0 {
+            self.trim();
+        }
         while self.pending.len() < PARALLEL {
             let Some(url) = self.waiting.pop() else { break };
             self.pending.insert(url.clone());

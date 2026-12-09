@@ -496,7 +496,8 @@ impl Api {
             if status.as_u16() == 401 && attempt == 1 && sent.as_deref().is_some_and(|t| self.renew(t)) {
                 return self.get_once(url);
             }
-            if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 {
+            // (Not for a stream's address: refused there means the track's permit ran out.)
+            if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 && !url.contains("/media/") {
                 // Refused: the saved one is stale. Read a new one off the site.
                 *self.client_id.lock().unwrap() = None;
                 let _ = std::fs::remove_file(cid_path());

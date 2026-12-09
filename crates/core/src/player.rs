@@ -644,6 +644,20 @@ impl Player {
 /// Resolves the track's stream and starts loading it; returns once the first segment is
 /// decoded (so the format is known). The rest loads on the thread.
 pub fn load(api: Arc<Api>, track: &Track) -> Result<Arc<Song>> {
+    match load_once(api.clone(), track) {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            // Most often the track's permit (track_authorization) has run out: the list it
+            // came from was fetched a while ago. A fresh copy of the track carries a new one.
+            match api.tracks_by_ids(&[track.id]).ok().and_then(|v| v.into_iter().next()) {
+                Some(fresh) => load_once(api, &fresh),
+                None => Err(e),
+            }
+        }
+    }
+}
+
+fn load_once(api: Arc<Api>, track: &Track) -> Result<Arc<Song>> {
     let Hls { init_url, segs, durs, key } = playlist(&api, track)?;
     // The init segment and the first media segment at once: two round trips become one.
     let first_url = segs.first().context(tl("区切りがありません"))?.clone();

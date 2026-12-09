@@ -146,6 +146,8 @@ pub struct App {
     pub liked: std::collections::HashSet<u64>,
     /// A like held back by SoundCloud's bot check, sent again once its CAPTCHA is solved.
     pub captcha_retry: Option<(u64, bool)>,
+    /// The flowing backdrop's time, held while paused (it isn't redrawn then).
+    pub flow_frozen: Option<f32>,
     /// The liked-ids list was asked for this session (Home's hearts).
     pub liked_loaded: bool,
     /// Play the likes shuffled once they arrive (the banner's Shuffle, tapped before).
@@ -232,6 +234,7 @@ impl App {
             recent: Load::Idle,
             liked: Default::default(),
             captcha_retry: None,
+            flow_frozen: None,
             liked_loaded: false,
             shuffle_likes: false,
             lib_tab: 0,
@@ -857,8 +860,19 @@ impl App {
         let p = ui.painter_at(r);
         let time = now as f32;
         if t.flow && !soundpuff_core::backdrop::failed() {
+            // The flow's clock stops while paused, so nothing is redrawn for it then; playing,
+            // it moves slowly enough for 15 fps behind the pages (30 in the player).
+            let snap = self.snap();
+            if snap.paused && !snap.loading {
+                self.flow_frozen.get_or_insert(time);
+            } else {
+                self.flow_frozen = None;
+            }
+            let time = self.flow_frozen.unwrap_or(time);
             soundpuff_core::backdrop::paint(&p, r, soundpuff_core::backdrop::Frame { cur: small, prev: prev.map(|(i, _)| i), blend: if fade < 1.0 { fade } else { 1.0 }, time, zoom: 1.0, dim: keep });
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            if self.flow_frozen.is_none() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(if now_playing { 33 } else { 66 }));
+            }
             return;
         }
         let side = r.width().max(r.height()) * 1.3;
