@@ -87,6 +87,22 @@ impl<T: Clone> Queue<T> {
         self.next()
     }
 
+    /// "Play next": right after the playing song (or the whole queue, if nothing is queued).
+    pub fn play_next(&mut self, item: T) {
+        match self.current {
+            Some(i) => self.items.insert(i + 1, item),
+            None => self.play_queue(vec![item], 0),
+        }
+    }
+
+    /// "Add to queue": at the end (or the whole queue, if nothing is queued).
+    pub fn add(&mut self, item: T) {
+        match self.current {
+            Some(_) => self.items.push(item),
+            None => self.play_queue(vec![item], 0),
+        }
+    }
+
     pub fn shuffle(&self) -> bool {
         self.shuffle
     }
@@ -122,5 +138,23 @@ fn shuffle<T>(v: &mut [T]) {
         s ^= s >> 7;
         s ^= s << 17;
         v.swap(i, (s % (i as u64 + 1)) as usize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_next_and_add() {
+        let mut q = Queue::default();
+        q.play_queue(vec![1, 2, 3], 0);
+        q.play_next(9);
+        q.add(7);
+        assert_eq!(q.items(), &[1, 9, 2, 3, 7]);
+        assert_eq!(q.next(), Some(9));
+        let mut e: Queue<i32> = Queue::default();
+        e.add(5);
+        assert_eq!((e.items(), e.index()), (&[5][..], Some(0)));
     }
 }

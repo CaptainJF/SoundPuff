@@ -438,6 +438,15 @@ impl CancelTarget {
     }
 }
 
+/// Puts `text` on the system clipboard (UIPasteboard).
+pub fn copy_text(text: String) {
+    on_main(move |_| unsafe {
+        let Some(cls) = objc2::runtime::AnyClass::get(c"UIPasteboard") else { return };
+        let pb: Retained<AnyObject> = msg_send![cls, generalPasteboard];
+        let _: () = msg_send![&*pb, setString: &*NSString::from_str(&text)];
+    });
+}
+
 /// Signs out: the site's cookies go too, so the next sign-in starts clean.
 pub fn clear_login() {
     on_main(|mtm| unsafe {

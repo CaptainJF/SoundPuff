@@ -188,13 +188,14 @@ fn genre_shelf(app: &mut App, ui: &mut Ui, s: &soundpuff_core::api::Shelf) {
                     let pic = Rect::from_min_size(row.min, vec2(ART, ART));
                     cover(app, ui, pic, t.artwork.as_deref(), 2.0);
                     let x = pic.right() + 12.0;
-                    let w = row.right() - x - 8.0;
+                    let w = row.right() - x - 44.0;
                     let col_c = if playing == Some(t.id) { accent() } else { text() };
+                    let more = more_button(app, ui, pos2(row.right() - 20.0, row.center().y), ("g", ci, ri), t);
                     let g = job_line(ui, &[(&t.title, bold(15.0), col_c)], w, 1);
                     g.put(ui, pos2(x, row.top() + 14.0 - g.size().y / 2.0), col_c);
                     let g = one_line(ui, &t.artist, 15.0, dim(), w);
                     g.put(ui, pos2(x, row.top() + 32.0 - g.size().y / 2.0), dim());
-                    if resp.clicked() {
+                    if resp.clicked() && !more {
                         play = Some(ci * 3 + ri);
                     }
                 }
@@ -786,6 +787,19 @@ pub fn job_line(ui: &Ui, parts: &[(&str, FontId, egui::Color32)], w: f32, rows: 
     Line { galley: ui.painter().layout_job(job), spots }
 }
 
+/// The "…" button on a song's row (three dots, 44 pt to tap); opens the song's menu.
+fn more_button(app: &mut App, ui: &mut Ui, center: egui::Pos2, salt: impl std::hash::Hash + std::fmt::Debug, t: &Track) -> bool {
+    let hit = Rect::from_center_size(center, vec2(TOUCH, TOUCH));
+    for dx in [-6.0, 0.0, 6.0] {
+        ui.painter().circle_filled(pos2(center.x + dx, center.y), 1.8, dim());
+    }
+    let clicked = ui.interact(hit, ui.scope_id().with(("more", salt)), Sense::click()).clicked();
+    if clicked {
+        app.menu_pick = Some(t.clone());
+    }
+    clicked
+}
+
 /// Tabs side by side with a line under the chosen one, which slides when another is picked.
 /// The one tapped, if any.
 fn underline_tabs(ui: &mut Ui, names: &[&str], cur: usize, salt: &str) -> Option<usize> {
@@ -865,14 +879,15 @@ pub fn track_row(app: &mut App, ui: &mut Ui, t: &Track, playing: bool) -> bool {
     }
     let pic = Rect::from_min_size(pos2(r.left() + PAD, r.top() + 6.0), vec2(48.0, 48.0));
     cover(app, ui, pic, t.artwork.as_deref(), 6.0);
-    let w = r.right() - pic.right() - PAD - 12.0;
+    let w = r.right() - pic.right() - PAD - 12.0 - 36.0;
     let col = if playing { accent() } else { text() };
+    let more = more_button(app, ui, pos2(r.right() - PAD - 12.0, r.center().y), t.id, t);
     let title = one_line(ui, &t.title, 15.0, col, w);
     title.put(ui, pos2(pic.right() + 12.0, r.top() + 10.0), col);
     let sub = if t.snipped { format!("{} · {}", t.artist, tl("30秒試聴")) } else { t.artist.clone() };
     let sub = one_line(ui, &sub, 13.0, dim(), w);
     sub.put(ui, pos2(pic.right() + 12.0, r.top() + 32.0), dim());
-    resp.clicked()
+    resp.clicked() && !more
 }
 
 pub fn one_line(ui: &Ui, s: &str, size: f32, col: egui::Color32, w: f32) -> Line {
@@ -1238,8 +1253,9 @@ fn list_row(app: &mut App, ui: &mut Ui, t: &Track, playing: bool) -> bool {
     let pic = Rect::from_min_size(pos2(r.left() + PAD, r.top() + 6.0), vec2(72.0, 72.0));
     cover(app, ui, pic, t.artwork.as_deref(), 6.0);
     let x = pic.right() + 14.0;
-    let w = r.right() - x - PAD;
+    let w = r.right() - x - PAD - 36.0;
     let col = if playing { accent() } else { text() };
+    let more = more_button(app, ui, pos2(r.right() - PAD - 12.0, r.center().y), t.id, t);
     let g = job_line(ui, &[(&t.title, bold(15.0), col)], w, 1);
     g.put(ui, pos2(x, r.top() + 12.0), col);
     let sub = if t.snipped { format!("{} · {}", t.artist, tl("30秒試聴")) } else { t.artist.clone() };
@@ -1252,7 +1268,7 @@ fn list_row(app: &mut App, ui: &mut Ui, t: &Track, playing: bool) -> bool {
     let stats = format!("{} · {}", soundpuff_core::fmt_count(t.plays), hms(t.duration_ms));
     let g = one_line(ui, &stats, 13.0, dim(), w - 14.0);
     g.put(ui, pos2(x + 14.0, y - g.size().y / 2.0), dim());
-    resp.clicked()
+    resp.clicked() && !more
 }
 
 fn settings(app: &mut App, ui: &mut Ui) {

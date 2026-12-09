@@ -430,3 +430,14 @@ pub mod android {
         push_event(Event::Text(t));
     }
 }
+
+/// Puts `text` on the clipboard.
+pub fn copy_text(ctx: &egui::Context, text: String) {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = ctx;
+        ios::copy_text(text);
+    }
+    #[cfg(not(target_os = "ios"))]
+    ctx.copy_text(text);
+}

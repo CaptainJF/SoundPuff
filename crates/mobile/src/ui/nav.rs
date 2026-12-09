@@ -50,6 +50,10 @@ impl Nav {
         self.player = true;
     }
 
+    pub fn close_player(&mut self) {
+        self.player = false;
+    }
+
     pub fn player_open(&self) -> bool {
         self.player
     }

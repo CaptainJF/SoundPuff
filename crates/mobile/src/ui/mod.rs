@@ -128,6 +128,8 @@ pub struct App {
     pub discover_drag: f32,
     /// The song whose "add to playlist" sheet is open.
     pub add_pick: Option<Track>,
+    /// The song whose … menu is open.
+    pub menu_pick: Option<Track>,
     /// The backdrop's cover, the one before it (fading out) and when the change began.
     pub bg_url: Option<String>,
     pub bg_prev: Option<String>,
@@ -205,6 +207,7 @@ impl App {
             discover_at: 0,
             discover_drag: 0.0,
             add_pick: None,
+            menu_pick: None,
             bg_url: None,
             bg_prev: None,
             bg_fade: 0.0,
@@ -382,6 +385,18 @@ impl App {
     /// Plays `tracks` from `start` as the new queue.
     pub fn play_list(&mut self, _ctx: &egui::Context, tracks: Vec<Track>, start: usize) {
         playback::lock(&self.pb).play_list(tracks, start);
+    }
+
+    /// "Play next": right after the playing song; plays it now if nothing is.
+    pub fn play_next(&mut self, t: Track) {
+        let mut pb = playback::lock(&self.pb);
+        if pb.queue.index().is_none() { pb.play_list(vec![t], 0) } else { pb.queue.play_next(t) }
+    }
+
+    /// "Add to queue": at the end; plays it now if nothing is.
+    pub fn add_to_queue(&mut self, t: Track) {
+        let mut pb = playback::lock(&self.pb);
+        if pb.queue.index().is_none() { pb.play_list(vec![t], 0) } else { pb.queue.add(t) }
     }
 
     pub fn toggle_pause(&mut self) {
@@ -617,7 +632,9 @@ impl eframe::App for App {
         }
         // The system Back button: closes the sheet first, then walks the screens back.
         if ctx.input(|i| i.key_pressed(egui::Key::BrowserBack) || i.key_pressed(egui::Key::Escape)) {
-            if self.add_pick.is_some() {
+            if self.menu_pick.is_some() {
+                self.menu_pick = None;
+            } else if self.add_pick.is_some() {
                 self.add_pick = None;
             } else if !self.nav.back() {
                 platform::move_to_back();
@@ -650,13 +667,16 @@ impl eframe::App for App {
             player_view::full(self, ui, frame, full, safe);
         }
         // The search field (a real Android one) goes when the search screen isn't showing.
-        platform::end_frame(self.nav.player_open() || self.add_pick.is_some());
+        platform::end_frame(self.nav.player_open() || self.add_pick.is_some() || self.menu_pick.is_some());
         #[cfg(target_os = "ios")]
         if platform::ios::needs_ticks() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         if self.add_pick.is_some() {
             self.add_sheet(ui, full, safe);
+        }
+        if self.menu_pick.is_some() {
+            self.menu_sheet(ui, full, safe);
         }
         self.toast(ui, safe);
         self.art.pump(&self.api, &self.tx, &ctx);
@@ -826,6 +846,87 @@ impl App {
         } else if outside.clicked() && !sheet.contains(outside.interact_pointer_pos().unwrap_or_default()) {
             self.add_pick = None;
         }
+    }
+
+    /// A song's … menu, as a sheet from the bottom (as the official app): the song at the
+    /// top, then Play next, Add to queue, Like, Add to playlist, Go to artist, Copy link.
+    fn menu_sheet(&mut self, ui: &mut egui::Ui, full: Rect, safe: Rect) {
+        let ctx = ui.ctx().clone();
+        let Some(t) = self.menu_pick.clone() else { return };
+        let th = themes::current();
+        let signed = self.signed_in();
+        let liked = self.liked.contains(&t.id);
+        // (label, action) — the action's index is matched below.
+        let mut items: Vec<(&str, u8)> = vec![(tl("次に再生"), 0), (tl("キューに追加"), 1)];
+        if signed {
+            items.push((if liked { tl("いいねを取り消す") } else { tl("いいね") }, 2));
+            items.push((tl("プレイリストに追加"), 3));
+        }
+        items.push((tl("アーティストへ移動"), 4));
+        if !t.permalink.is_empty() {
+            items.push((tl("リンクをコピー"), 5));
+        }
+        const ITEM: f32 = 52.0;
+        let h = 84.0 + ITEM * items.len() as f32 + (full.bottom() - safe.bottom()) + 12.0;
+        let open = ctx.animate_bool_with_time(egui::Id::new("menu-sheet"), true, 0.18);
+        ui.painter().rect_filled(full, 0.0, egui::Color32::from_black_alpha((140.0 * open) as u8));
+        let top = full.bottom() - h * open;
+        let sheet = Rect::from_min_max(pos2(full.left(), top), pos2(full.right(), top + h));
+        let outside = ui.interact(full, egui::Id::new("menu-scrim"), Sense::click());
+        ui.painter().rect_filled(sheet, egui::CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }, rgb(th.menu));
+        // The grabber, then the song.
+        ui.painter().rect_filled(Rect::from_center_size(pos2(sheet.center().x, sheet.top() + 8.0), vec2(36.0, 5.0)), 2.5, rgb(th.text).gamma_multiply(0.3));
+        let pic = Rect::from_min_size(pos2(sheet.left() + 16.0, sheet.top() + 20.0), vec2(52.0, 52.0));
+        screens::cover(self, ui, pic, t.artwork.as_deref(), 4.0);
+        let w = sheet.right() - pic.right() - 28.0;
+        let g = screens::job_line(ui, &[(&t.title, style::bold(16.0), rgb(th.text))], w, 1);
+        g.put(ui, pos2(pic.right() + 12.0, pic.top() + 6.0), rgb(th.text));
+        let g = screens::one_line(ui, &t.artist, 14.0, style::dim(), w);
+        g.put(ui, pos2(pic.right() + 12.0, pic.top() + 30.0), style::dim());
+        ui.painter().hline(sheet.x_range(), sheet.top() + 84.0, egui::Stroke::new(1.0, style::faint().gamma_multiply(0.3)));
+        let mut chosen = None;
+        for (k, (label, act)) in items.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(sheet.left(), sheet.top() + 84.0 + ITEM * k as f32), vec2(sheet.width(), ITEM));
+            let resp = ui.interact(r, egui::Id::new(("menu-item", k)), Sense::click());
+            if resp.is_pointer_button_down_on() {
+                ui.painter().rect_filled(r, 0.0, style::faint().gamma_multiply(0.2));
+            }
+            ui.painter().text(pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(16.0), rgb(th.text));
+            if resp.clicked() {
+                chosen = Some(*act);
+            }
+        }
+        match chosen {
+            Some(0) => {
+                self.play_next(t);
+                self.error = Some((tl("次に再生します").to_string(), Instant::now()));
+            }
+            Some(1) => {
+                self.add_to_queue(t);
+                self.error = Some((tl("キューに追加しました").to_string(), Instant::now()));
+            }
+            Some(2) => self.toggle_like(&ctx, t.id),
+            Some(3) => {
+                self.menu_pick = None;
+                self.open_add(&ctx, t);
+                return;
+            }
+            Some(4) => {
+                self.nav.close_player();
+                self.open_user(&ctx, t.uploader.clone());
+            }
+            Some(5) => {
+                platform::copy_text(&ctx, t.permalink.clone());
+                self.error = Some((tl("リンクをコピーしました").to_string(), Instant::now()));
+            }
+            _ => {
+                if outside.clicked() && !sheet.contains(outside.interact_pointer_pos().unwrap_or_default()) {
+                    self.menu_pick = None;
+                }
+                return;
+            }
+        }
+        self.menu_pick = None;
     }
 
     fn toast(&mut self, ui: &mut egui::Ui, safe: Rect) {
