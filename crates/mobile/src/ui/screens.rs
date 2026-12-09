@@ -1347,10 +1347,12 @@ fn section(ui: &mut Ui, title: &str) {
 
 /// A page that scrolls up and down. It owns every drag that starts on it (rows included), and
 /// lets go of one the first few points show to be sideways, so the row under it can take it.
-fn vscroll(ctx: &egui::Context) -> egui::ScrollArea {
+pub fn vscroll(ctx: &egui::Context) -> egui::ScrollArea {
     use egui::scroll_area::{DragScroll, ScrollSource};
-    let area = egui::ScrollArea::vertical();
-    if drag_axis(ctx) == Some(false) { area.scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }) } else { area }
+    // Always drag-scrolls: egui's default (OnTouch) waits to have seen a touch, and the scroll
+    // area isn't there to catch the first drag after launch, so that one did nothing.
+    let drag = if drag_axis(ctx) == Some(false) { DragScroll::Never } else { DragScroll::Always };
+    egui::ScrollArea::vertical().scroll_source(ScrollSource { drag, ..Default::default() })
 }
 
 /// A row that scrolls sideways, as on iOS and Android: a drag picks its direction in its first

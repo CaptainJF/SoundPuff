@@ -282,7 +282,7 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
                 return;
             };
             if !best.synced() {
-                egui::ScrollArea::vertical().id_salt("lyr-plain").auto_shrink([false, false]).show(ui, |ui| {
+                super::screens::vscroll(ui.ctx()).id_salt("lyr-plain").auto_shrink([false, false]).show(ui, |ui| {
                     ui.label(egui::RichText::new(&best.plain).size(18.0).color(text()));
                 });
                 return;
@@ -297,7 +297,7 @@ fn lyrics_view(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
             }
             let free = app.lyr_free;
             let base = ui.scope_id().with("lyr-anim");
-            let mut area = egui::ScrollArea::vertical().id_salt("lyr").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            let mut area = super::screens::vscroll(ui.ctx()).id_salt("lyr").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
             if let (false, Some(v)) = (free, app.lyr_pos) {
                 area = area.vertical_scroll_offset(v);
             }
@@ -378,7 +378,7 @@ fn queue_view(app: &mut App, ui: &mut Ui, r: Rect) {
         return;
     }
     let mut pick = None;
-    egui::ScrollArea::vertical().id_salt("np-queue").auto_shrink([false, false]).show(ui, |ui| {
+    super::screens::vscroll(ui.ctx()).id_salt("np-queue").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         ui.label(egui::RichText::new(format!("  {}", tl("再生中"))).size(13.0).color(dim()));
         super::screens::track_row(app, ui, &items[at], true);
@@ -402,7 +402,7 @@ fn about_view(app: &mut App, ui: &mut Ui, r: Rect, t: &soundpuff_core::api::Trac
     child.set_clip_rect(r);
     let ui = &mut child;
     let _ = app;
-    egui::ScrollArea::vertical().id_salt("np-about").auto_shrink([false, false]).show(ui, |ui| {
+    super::screens::vscroll(ui.ctx()).id_salt("np-about").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(8.0);
         // The counts, as tiles.
         let stats = [(None, t.plays, "再生"), (Some(soundpuff_core::icons::HEART), t.likes, "いいね"), (Some(soundpuff_core::icons::REPEAT), t.reposts, "リポスト"), (Some(soundpuff_core::icons::COMMENT), t.comments, "コメント")];
@@ -463,7 +463,7 @@ fn comments_view(app: &mut App, ui: &mut Ui, r: Rect) {
             }
             let list = list.clone();
             let mut who = None;
-            egui::ScrollArea::vertical().id_salt("comments").auto_shrink([false, false]).show(ui, |ui| {
+            super::screens::vscroll(ui.ctx()).id_salt("comments").auto_shrink([false, false]).show(ui, |ui| {
                 for (ci, c) in list.iter().enumerate() {
                     // Picture on the left; name and time on the first line beside it, the
                     // comment below the name. The picture and name open their page.

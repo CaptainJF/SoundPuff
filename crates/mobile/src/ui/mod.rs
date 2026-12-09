@@ -816,7 +816,7 @@ impl App {
         match &self.playlists {
             Load::Ready(ls) => {
                 let ls = ls.clone();
-                egui::ScrollArea::vertical().id_salt("add-lists").show(&mut child, |ui| {
+                screens::vscroll(child.ctx()).id_salt("add-lists").show(&mut child, |ui| {
                     for p in &ls {
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
                         let pic = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 6.0), vec2(44.0, 44.0));
