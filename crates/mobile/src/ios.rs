@@ -289,17 +289,75 @@ fn web_view(mtm: MainThreadMarker, url: &str) -> Retained<UIView> {
     unsafe {
         let conf = WKWebViewConfiguration::new(mtm);
         conf.setWebsiteDataStore(&store(mtm));
-        let frame = objc2_core_foundation::CGRect::new(objc2_core_foundation::CGPoint::new(0.0, 0.0), objc2_core_foundation::CGSize::new(390.0, 844.0));
-        let cls = objc2::runtime::AnyClass::get(c"WKWebView").expect("WebKit");
-        let a: objc2::rc::Allocated<AnyObject> = msg_send![cls, alloc];
-        let wv: Retained<AnyObject> = msg_send![a, initWithFrame: frame, configuration: &*conf];
-        // Google's sign-in refuses an embedded browser's own name; a Safari one is let in.
-        let ua = NSString::from_str("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1");
-        let _: () = msg_send![&*wv, setCustomUserAgent: &*ua];
+        // "Continue with Apple" (and Google, sometimes) opens a pop-up window.
+        let prefs: Retained<AnyObject> = msg_send![&*conf, preferences];
+        let _: () = msg_send![&*prefs, setJavaScriptCanOpenWindowsAutomatically: true];
+        let wv = new_web_view(mtm, &conf);
         let url = NSURL::URLWithString(&NSString::from_str(url)).unwrap();
         let req = NSURLRequest::requestWithURL(&url);
         let _: Option<Retained<AnyObject>> = msg_send![&*wv, loadRequest: &*req];
         Retained::cast_unchecked(wv)
+    }
+}
+
+/// A WKWebView on `conf`, named as Safari, that opens pop-ups as pages over the sign-in.
+unsafe fn new_web_view(mtm: MainThreadMarker, conf: &AnyObject) -> Retained<AnyObject> {
+    unsafe {
+        let frame = objc2_core_foundation::CGRect::new(objc2_core_foundation::CGPoint::new(0.0, 0.0), objc2_core_foundation::CGSize::new(390.0, 844.0));
+        let cls = objc2::runtime::AnyClass::get(c"WKWebView").expect("WebKit");
+        let a: objc2::rc::Allocated<AnyObject> = msg_send![cls, alloc];
+        let wv: Retained<AnyObject> = msg_send![a, initWithFrame: frame, configuration: conf];
+        // Google's sign-in refuses an embedded browser's own name; a Safari one is let in.
+        let ua = NSString::from_str("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1");
+        let _: () = msg_send![&*wv, setCustomUserAgent: &*ua];
+        let ui = POPUPS.with(|p| p.get_or_init(|| PopupDelegate::new(mtm)).clone());
+        let _: () = msg_send![&*wv, setUIDelegate: &*ui];
+        wv
+    }
+}
+
+thread_local! {
+    static POPUPS: std::cell::OnceCell<Retained<PopupDelegate>> = const { std::cell::OnceCell::new() };
+}
+
+objc2::define_class!(
+    /// The sign-in page's window.open and window.close: a pop-up is pushed onto the sign-in's
+    /// navigation stack (with the configuration WebKit hands over, so it can talk back to its
+    /// opener), and popped when it closes itself.
+    #[unsafe(super(objc2_foundation::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    struct PopupDelegate;
+
+    impl PopupDelegate {
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create(&self, _wv: &AnyObject, conf: &AnyObject, _action: &AnyObject, _features: &AnyObject) -> Option<Retained<AnyObject>> {
+            open_popup(MainThreadMarker::from(self), conf)
+        }
+
+        #[unsafe(method(webViewDidClose:))]
+        fn did_close(&self, _wv: &AnyObject) {
+            if let Some(nav) = LOGIN.with(|l| l.borrow().clone()) {
+                let _: Option<Retained<AnyObject>> = unsafe { msg_send![&*nav, popViewControllerAnimated: true] };
+            }
+        }
+    }
+);
+
+/// A pop-up's page, pushed over the sign-in; None (refused) when the sign-in isn't up.
+fn open_popup(mtm: MainThreadMarker, conf: &AnyObject) -> Option<Retained<AnyObject>> {
+    let nav = LOGIN.with(|l| l.borrow().clone())?;
+    unsafe {
+        let wv = new_web_view(mtm, conf);
+        let vc = UIViewController::new(mtm);
+        vc.setView(Some(&*Retained::cast_unchecked::<UIView>(wv.clone())));
+        let _: () = msg_send![&*nav, pushViewController: &*vc, animated: true];
+        Some(wv)
+    }
+}
+
+impl PopupDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![mtm.alloc::<Self>(), init] }
     }
 }
 
