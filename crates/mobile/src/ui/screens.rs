@@ -125,22 +125,24 @@ fn genre_shelf(app: &mut App, ui: &mut Ui, s: &soundpuff_core::api::Shelf) {
         return;
     }
     app.genre_pick = app.genre_pick.min(s.items.len() - 1);
-    // The chips.
+    // The chips, as the official app: 31 pt high, a hairline outline (gold for the picked one),
+    // 8 pt apart, starting on the page margin.
     let gold = egui::Color32::from_rgb(242, 196, 64);
     let mut picked = None;
     hrow(ui, "genre-chips", |ui| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(PAD);
             for (k, c) in s.items.iter().enumerate() {
                 let on = k == app.genre_pick;
-                let g = ui.painter().layout_no_wrap(c.title.clone(), bold(14.0), text());
-                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 36.0, 36.0), Sense::click());
-                ui.painter().rect_stroke(r.shrink(1.0), 18.0, egui::Stroke::new(1.5, if on { gold } else { faint() }), egui::StrokeKind::Inside);
+                let g = ui.painter().layout_no_wrap(c.title.clone(), bold(15.0), text());
+                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 31.0), Sense::click());
+                ui.painter().rect_stroke(r.shrink(0.5), 15.5, egui::Stroke::new(1.0, if on { gold } else { faint() }), egui::StrokeKind::Inside);
                 ui.painter().galley(r.center() - g.size() / 2.0, g, if on { gold } else { text() });
                 if resp.clicked() {
                     picked = Some(k);
                 }
-                ui.add_space(10.0);
+                ui.add_space(8.0);
             }
             ui.add_space(PAD);
         });
@@ -148,7 +150,7 @@ fn genre_shelf(app: &mut App, ui: &mut Ui, s: &soundpuff_core::api::Shelf) {
     if let Some(k) = picked {
         app.genre_pick = k;
     }
-    ui.add_space(S_M);
+    ui.add_space(17.0);
     // Its tracks, fetched the first time it's picked.
     let c = &s.items[app.genre_pick];
     if !app.genre_tracks.contains_key(&c.title) {
@@ -164,36 +166,41 @@ fn genre_shelf(app: &mut App, ui: &mut Ui, s: &soundpuff_core::api::Shelf) {
     let list = load.ready().cloned().unwrap_or_default();
     let shown = &list[..list.len().min(18)];
     let playing = app.snap().track.map(|t| t.id);
-    const ROW: f32 = 68.0;
-    let col_w = ui.available_width() - PAD * 2.0 - 36.0;
+    // Three to a column; a column is the page less 43 pt, so the next one shows at the edge,
+    // and the list moves a column at a time. Rows 64 pt apart, 47 pt covers, the text 12 pt on.
+    const ROW: f32 = 64.0;
+    const ART: f32 = 47.0;
+    let stride = ui.available_width() - 43.0;
+    let col_w = stride - PAD;
     let mut play = None;
-    hrow(ui, ("genre-tracks", app.genre_pick), |ui| {
+    hrow_snap(ui, ("genre-tracks", app.genre_pick), Some(stride), |ui| {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(PAD);
             for (ci, col) in shown.chunks(3).enumerate() {
-                let (r, _) = ui.allocate_exact_size(vec2(col_w, ROW * 3.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(col_w, ROW * 3.0 - (ROW - ART)), Sense::hover());
                 for (ri, t) in col.iter().enumerate() {
-                    let row = Rect::from_min_size(pos2(r.left(), r.top() + ROW * ri as f32), vec2(col_w, ROW));
+                    let row = Rect::from_min_size(pos2(r.left(), r.top() + ROW * ri as f32), vec2(col_w, ART));
                     let resp = ui.interact(row, ui.scope_id().with(("gt", ci, ri)), Sense::click());
                     if resp.is_pointer_button_down_on() {
-                        ui.painter().rect_filled(row, 6.0, faint().gamma_multiply(0.2));
+                        ui.painter().rect_filled(row.expand(4.0), 4.0, faint().gamma_multiply(0.2));
                     }
-                    let pic = Rect::from_min_size(pos2(row.left(), row.top() + 6.0), vec2(56.0, 56.0));
-                    cover(app, ui, pic, t.artwork.as_deref(), 4.0);
+                    let pic = Rect::from_min_size(row.min, vec2(ART, ART));
+                    cover(app, ui, pic, t.artwork.as_deref(), 2.0);
                     let x = pic.right() + 12.0;
                     let w = row.right() - x - 8.0;
                     let col_c = if playing == Some(t.id) { accent() } else { text() };
                     let g = job_line(ui, &[(&t.title, bold(15.0), col_c)], w, 1);
-                    g.put(ui, pos2(x, row.top() + 14.0), col_c);
-                    let g = one_line(ui, &t.artist, 14.0, dim(), w);
-                    g.put(ui, pos2(x, row.top() + 36.0), dim());
+                    g.put(ui, pos2(x, row.top() + 14.0 - g.size().y / 2.0), col_c);
+                    let g = one_line(ui, &t.artist, 15.0, dim(), w);
+                    g.put(ui, pos2(x, row.top() + 32.0 - g.size().y / 2.0), dim());
                     if resp.clicked() {
                         play = Some(ci * 3 + ri);
                     }
                 }
-                ui.add_space(S_M);
+                ui.add_space(PAD);
             }
-            ui.add_space(PAD);
+            ui.add_space(43.0 - PAD);
         });
     });
     if let Some(i) = play {
@@ -1334,23 +1341,52 @@ fn vscroll(ctx: &egui::Context) -> egui::ScrollArea {
 /// few points; one that starts mostly up or down scrolls the page, a sideways one moves the row
 /// (and carries on a little after the finger lifts).
 fn hrow<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+    hrow_snap(ui, id, None, add)
+}
+
+/// `hrow`, and with `page` set it comes to rest on a multiple of it, one page per flick at
+/// most, as the official app's paged lists.
+fn hrow_snap<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, page: Option<f32>, add: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
     use egui::scroll_area::{DragScroll, ScrollSource};
     let ctx = ui.ctx().clone();
     #[allow(deprecated)]
     let key = ui.id().with(("hrow", &id));
-    let (mut off, mut vel, mut vvel): (f32, f32, f32) = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+    let (mut off, mut vel, mut vvel, mut start, mut settle): (f32, f32, f32, f32, Option<f32>) = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
     let out = egui::ScrollArea::horizontal().id_salt(id).scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }).horizontal_scroll_offset(off).show(ui, add);
     let max = (out.content_size.x - out.inner_rect.width()).max(0.0);
     let (down, origin, delta, dt) = ctx.input(|i| (i.pointer.any_down(), i.pointer.press_origin(), i.pointer.delta(), i.stable_dt.clamp(0.001, 0.05)));
     // The row's own band: `inner_rect` runs on to the bottom of the page.
-    let band = Rect::from_min_size(out.inner_rect.min, vec2(out.inner_rect.width(), out.content_size.y.min(out.inner_rect.height())));
+    // and near the page's bottom it can be cut to nothing, so the content's own height.
+    let band = Rect::from_min_size(out.inner_rect.min, vec2(out.inner_rect.width(), out.content_size.y));
     let mine = origin.is_some_and(|p| band.contains(p));
     let axis = drag_axis(&ctx);
     if down && mine && axis == Some(false) {
         off -= delta.x;
         vel = 0.6 * vel + 0.4 * (-delta.x / dt);
+        settle = None;
     } else if down && mine {
         vel = 0.0;
+        start = off;
+        settle = None;
+    } else if let Some(p) = page {
+        // Paged: when the finger lifts, pick the page the flick or the drag points at (one page
+        // from where the drag began at most), then glide there.
+        if settle.is_none() && (vel != 0.0 || (off / p).fract().abs() > 0.001) {
+            let from = (start / p).round();
+            let to = ((off + vel * 0.12) / p).round().clamp(from - 1.0, from + 1.0);
+            settle = Some((to * p).clamp(0.0, max));
+        }
+        vel = 0.0;
+        if let Some(target) = settle {
+            if (target - off).abs() > 0.5 {
+                off += (target - off) * (1.0 - (-dt * 14.0).exp());
+                ctx.request_repaint();
+            } else {
+                off = target;
+                start = off;
+                settle = None;
+            }
+        }
     } else if vel.abs() > 20.0 {
         off += vel * dt;
         vel *= (-dt * 4.0).exp();
@@ -1376,7 +1412,7 @@ fn hrow<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl Fn
     } else {
         vvel = 0.0;
     }
-    ctx.data_mut(|d| d.insert_temp(key, (off, vel, vvel)));
+    ctx.data_mut(|d| d.insert_temp(key, (off, vel, vvel, start, settle)));
     out
 }
 
