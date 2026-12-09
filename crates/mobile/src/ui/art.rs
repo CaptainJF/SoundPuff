@@ -64,7 +64,8 @@ impl Art {
                 let n = small.pixels.len().max(1) as f32;
                 let luma = small.pixels.iter().map(|c| 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32).sum::<f32>() / n / 255.0;
                 self.small.insert(url.clone(), (Arc::new(small), luma));
-                let t = ctx.load_texture(format!("art:{url}"), img, TextureOptions::LINEAR);
+                // Mipmapped: a 300 px cover drawn at 47 pt stays smooth instead of grainy.
+                let t = ctx.load_texture(format!("art:{url}"), img, TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)));
                 self.tex.insert(url, t);
             }
             None => {
@@ -77,7 +78,8 @@ impl Art {
 /// How large a picture is kept (px, its longer side): a profile's header picture spans the
 /// screen and is kept sharp; covers and photos are small on screen.
 pub fn max_side(url: &str) -> u32 {
-    if url.contains("/visuals-") { 2048 } else { 300 }
+    // Asked for at 500 (a list's or the player's big cover): kept at 500, not blown up from 300.
+    if url.contains("/visuals-") { 2048 } else if url.contains("t500x500") { 500 } else { 300 }
 }
 
 /// The picture at `url`, at most `max_side` px across (artwork URLs ask for 300 already).

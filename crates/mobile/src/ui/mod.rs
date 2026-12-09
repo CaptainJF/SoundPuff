@@ -190,6 +190,10 @@ impl App {
         soundpuff_core::set_token_refresher(platform::refresh_token);
         let api = Arc::new(Api::new().expect("http client"));
         // Colour emoji as Android draws them (Google's), shown as pictures over the text.
+        // Each phone's own emoji: Apple's on an iPhone, Google's (Android's) elsewhere.
+        #[cfg(target_os = "ios")]
+        soundpuff_core::emoji::load(api.http.clone());
+        #[cfg(not(target_os = "ios"))]
         soundpuff_core::emoji::load_google(api.http.clone());
         let token = std::fs::read_to_string(soundpuff_core::token_path()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         api.set_token(token);
