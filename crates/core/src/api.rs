@@ -232,12 +232,32 @@ pub struct Api {
     renewing: Mutex<RenewMemo>,
     /// The library's lists, kept a few minutes: its tabs and overview share one fetch.
     lib_cache: Mutex<Option<(std::time::Instant, (Vec<Card>, Vec<Card>, Vec<Card>))>>,
+    /// DataDome's pass for writes (likes and so on): the `datadome` cookie a CAPTCHA the user
+    /// solved gave, and the browser's User-Agent it was given to (it's checked against it).
+    datadome: Mutex<Option<(String, String)>>,
+}
+
+/// The start of the error a write refused by SoundCloud's bot check returns; the CAPTCHA's
+/// address follows it. The app shows that page for the user to solve, then tries again.
+pub const CAPTCHA: &str = "CAPTCHA:";
+
+/// The CAPTCHA's address in an error from a refused write, if it was one.
+pub fn captcha_url(err: &str) -> Option<&str> {
+    err.strip_prefix(CAPTCHA)
+}
+
+fn datadome_path() -> std::path::PathBuf {
+    crate::cache_root().join("datadome.txt")
 }
 
 impl Api {
     pub fn new() -> Result<Self> {
         let http = Client::builder().user_agent(UA).timeout(Duration::from_secs(30)).build()?;
-        Ok(Self { http, client_id: Mutex::new(None), token: Mutex::new(None), renewing: Mutex::new(RenewMemo::default()), lib_cache: Mutex::new(None) })
+        let datadome = std::fs::read_to_string(datadome_path()).ok().and_then(|s| {
+            let (ua, v) = s.split_once('\n')?;
+            Some((v.trim().to_string(), ua.to_string()))
+        });
+        Ok(Self { http, client_id: Mutex::new(None), token: Mutex::new(None), renewing: Mutex::new(RenewMemo::default()), lib_cache: Mutex::new(None), datadome: Mutex::new(datadome) })
     }
 
     fn fetch_client_id(&self) -> Result<String> {
@@ -491,6 +511,18 @@ impl Api {
     }
 
     /// A PUT or DELETE (likes, reposts, a playlist's tracks), signed in.
+    /// Keeps the pass a solved CAPTCHA gave (`datadome=…` as set by the page, or the bare value)
+    /// for writes from now on, with the User-Agent of the browser that solved it.
+    pub fn set_datadome(&self, cookie: &str, ua: &str) {
+        let v = cookie.split(';').next().unwrap_or("").trim();
+        let v = v.strip_prefix("datadome=").unwrap_or(v).to_string();
+        if v.is_empty() {
+            return;
+        }
+        let _ = std::fs::write(datadome_path(), format!("{ua}\n{v}"));
+        *self.datadome.lock().unwrap() = Some((v, ua.to_string()));
+    }
+
     fn send(&self, method: reqwest::Method, url: &str, body: Option<Value>) -> Result<()> {
         self.send_inner(method, url, body, true)
     }
@@ -501,12 +533,23 @@ impl Api {
         let token = self.token.lock().unwrap().clone().context(tl("ログインが必要です"))?;
         let sep = if url.contains('?') { '&' } else { '?' };
         let mut req = self.http.request(method, format!("{url}{sep}client_id={cid}")).header("Authorization", format!("OAuth {token}"));
+        if let Some((v, ua)) = self.datadome.lock().unwrap().clone() {
+            req = req.header("Cookie", format!("datadome={v}")).header("User-Agent", ua);
+        }
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let status = req.send()?.status();
+        let resp = req.send()?;
+        let status = resp.status();
         if status.as_u16() == 401 && retry && self.renew(&token) {
             return self.send_inner(method2, url, body2, false);
+        }
+        if status.as_u16() == 403 {
+            // SoundCloud's bot check (DataDome): its answer names a CAPTCHA for the user.
+            let text = resp.text().unwrap_or_default();
+            if let Some(u) = serde_json::from_str::<Value>(&text).ok().and_then(|j| j["url"].as_str().map(String::from)).filter(|u| u.contains("captcha-delivery.com")) {
+                bail!("{CAPTCHA}{u}");
+            }
         }
         if !status.is_success() {
             bail!("HTTP {status}");

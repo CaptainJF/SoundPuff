@@ -45,6 +45,8 @@ pub enum Event {
     Login(String),
     /// The system text field's text (search).
     Text(String),
+    /// A solved CAPTCHA's pass (the `datadome` cookie, as the page set it).
+    Captcha(String),
 }
 
 static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
@@ -440,4 +442,20 @@ pub fn copy_text(ctx: &egui::Context, text: String) {
     }
     #[cfg(not(target_os = "ios"))]
     ctx.copy_text(text);
+}
+
+/// Shows SoundCloud's bot-check CAPTCHA for the user to solve (iOS; elsewhere, the browser).
+pub fn show_captcha(url: &str) {
+    #[cfg(target_os = "ios")]
+    ios::show_captcha(url.to_string());
+    #[cfg(not(target_os = "ios"))]
+    open_url(url);
+}
+
+/// The User-Agent the CAPTCHA page is shown under (its pass is tied to it).
+pub fn web_ua() -> &'static str {
+    #[cfg(target_os = "ios")]
+    return ios::WEB_UA;
+    #[cfg(not(target_os = "ios"))]
+    ""
 }

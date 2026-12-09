@@ -60,6 +60,8 @@ pub enum Msg {
     Lyrics(u64, Vec<Lyrics>),
     Comments(u64, Result<Vec<Comment>, String>),
     Liked(Result<Vec<u64>, String>),
+    /// A like or unlike was sent: (track, liked, the outcome).
+    LikeSent(u64, bool, Result<(), String>),
     Feed(Result<Vec<FeedItem>, String>),
     Recent(Result<Vec<Card>, String>),
     Discover(Result<Vec<Track>, String>),
@@ -142,6 +144,8 @@ pub struct App {
     pub feed: Load<Vec<FeedItem>>,
     pub recent: Load<Vec<Card>>,
     pub liked: std::collections::HashSet<u64>,
+    /// A like held back by SoundCloud's bot check, sent again once its CAPTCHA is solved.
+    pub captcha_retry: Option<(u64, bool)>,
     pub lib_tab: usize,
     /// Trending by genre on Home: the chip picked, and each opened genre's tracks.
     pub genre_pick: usize,
@@ -219,6 +223,7 @@ impl App {
             feed: Load::Idle,
             recent: Load::Idle,
             liked: Default::default(),
+            captcha_retry: None,
             lib_tab: 0,
             genre_pick: 0,
             genre_tracks: Default::default(),
@@ -453,17 +458,19 @@ impl App {
     }
 
     pub fn toggle_like(&mut self, ctx: &egui::Context, track: u64) {
-        let Some(me) = self.me.ready().map(|u| u.id) else { return };
         let on = !self.liked.contains(&track);
+        self.send_like(ctx, track, on);
+    }
+
+    /// Shows `track` as liked (or not) at once, and sends it; `LikeSent` undoes it on failure.
+    fn send_like(&mut self, ctx: &egui::Context, track: u64, on: bool) {
+        let Some(me) = self.me.ready().map(|u| u.id) else { return };
         if on {
             self.liked.insert(track);
         } else {
             self.liked.remove(&track);
         }
-        self.spawn(ctx, move |a| a.set_like(me, track, on), |r| match r {
-            Ok(()) => Msg::Liked(Err(String::new())),
-            Err(e) => Msg::Liked(Err(e)),
-        });
+        self.spawn(ctx, move |a| a.set_like(me, track, on), move |r| Msg::LikeSent(track, on, r));
     }
 
     pub fn show_error(&mut self, e: impl Into<String>) {
@@ -531,6 +538,23 @@ impl App {
                         p.people = into_load(r);
                     }
                 }
+                Msg::LikeSent(track, on, r) => {
+                    if let Err(e) = r {
+                        // Not done: put the heart back as it was.
+                        if on {
+                            self.liked.remove(&track);
+                        } else {
+                            self.liked.insert(track);
+                        }
+                        if let Some(url) = soundpuff_core::api::captcha_url(&e) {
+                            // SoundCloud's bot check: the user solves its CAPTCHA, then it's sent again.
+                            self.captcha_retry = Some((track, on));
+                            platform::show_captcha(url);
+                        } else {
+                            self.show_error(e);
+                        }
+                    }
+                }
                 Msg::Liked(r) => match r {
                     Ok(ids) => self.liked = ids.into_iter().collect(),
                     Err(e) => self.show_error(e),
@@ -593,6 +617,12 @@ impl App {
         for e in platform::take_events() {
             match e {
                 platform::Event::Login(t) => self.signed_in_with(ctx, t),
+                platform::Event::Captcha(cookie) => {
+                    self.api.set_datadome(&cookie, platform::web_ua());
+                    if let Some((track, on)) = self.captcha_retry.take() {
+                        self.send_like(ctx, track, on);
+                    }
+                }
                 platform::Event::Text(t) => {
                     self.search_q = t;
                     self.nav.tab(Screen::Search);

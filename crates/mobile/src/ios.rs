@@ -300,6 +300,72 @@ fn web_view(mtm: MainThreadMarker, url: &str) -> Retained<UIView> {
     }
 }
 
+/// The name the app's web pages go by (Safari's); a CAPTCHA's pass is tied to it.
+pub const WEB_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+/// Shows SoundCloud's bot-check CAPTCHA (DataDome) for the user to solve. When it's solved the
+/// page hands its pass over with postMessage (to its parent frame, which is itself here); a
+/// script catches that and passes the cookie on as `Event::Captcha`, and the sheet closes.
+pub fn show_captcha(url: String) {
+    on_main(move |mtm| unsafe {
+        let Some(top) = top_controller(mtm) else { return };
+        let conf = WKWebViewConfiguration::new(mtm);
+        conf.setWebsiteDataStore(&store(mtm));
+        let ucc: Retained<AnyObject> = msg_send![&*conf, userContentController];
+        let js = NSString::from_str(
+            "window.addEventListener('message', function (e) { try { var d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; if (d && d.cookie) { window.webkit.messageHandlers.dd.postMessage(String(d.cookie)); } } catch (_) {} });",
+        );
+        let cls = objc2::runtime::AnyClass::get(c"WKUserScript").expect("WebKit");
+        let a: objc2::rc::Allocated<AnyObject> = msg_send![cls, alloc];
+        let script: Retained<AnyObject> = msg_send![a, initWithSource: &*js, injectionTime: 0isize, forMainFrameOnly: true];
+        let _: () = msg_send![&*ucc, addUserScript: &*script];
+        let handler = CAPTCHA_HANDLER.with(|h| h.get_or_init(|| CaptchaHandler::new(mtm)).clone());
+        let _: () = msg_send![&*ucc, addScriptMessageHandler: &*handler, name: &*NSString::from_str("dd")];
+        let wv = new_web_view(mtm, &conf);
+        let u = NSURL::URLWithString(&NSString::from_str(&url)).unwrap();
+        let _: Option<Retained<AnyObject>> = msg_send![&*wv, loadRequest: &*NSURLRequest::requestWithURL(&u)];
+        let vc = UIViewController::new(mtm);
+        vc.setView(Some(&*Retained::cast_unchecked::<UIView>(wv)));
+        let nav = UINavigationController::initWithRootViewController(mtm.alloc(), &vc);
+        let cancel = CancelTarget::new(mtm);
+        let bb = UIBarButtonItem::initWithBarButtonSystemItem_target_action(mtm.alloc(), UIBarButtonSystemItem::Cancel, Some(&cancel), Some(objc2::sel!(cancel)));
+        vc.navigationItem().setLeftBarButtonItem(Some(&bb));
+        CANCEL.with(|c| *c.borrow_mut() = Some(cancel));
+        top.presentViewController_animated_completion(&nav, true, None);
+        LOGIN.with(|l| *l.borrow_mut() = Some(Retained::into_super(nav)));
+    });
+}
+
+thread_local! {
+    static CAPTCHA_HANDLER: std::cell::OnceCell<Retained<CaptchaHandler>> = const { std::cell::OnceCell::new() };
+}
+
+objc2::define_class!(
+    /// Receives the CAPTCHA page's pass (see `show_captcha`).
+    #[unsafe(super(objc2_foundation::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    struct CaptchaHandler;
+
+    impl CaptchaHandler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn received(&self, _ucc: &AnyObject, message: &AnyObject) {
+            let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
+            let Some(body) = body else { return };
+            let text: Retained<NSString> = unsafe { msg_send![&*body, description] };
+            push_event(Event::Captcha(text.to_string()));
+            if let Some(vc) = LOGIN.with(|l| l.borrow_mut().take()) {
+                vc.dismissViewControllerAnimated_completion(true, None);
+            }
+        }
+    }
+);
+
+impl CaptchaHandler {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![mtm.alloc::<Self>(), init] }
+    }
+}
+
 /// A WKWebView on `conf`, named as Safari, that opens pop-ups as pages over the sign-in.
 unsafe fn new_web_view(mtm: MainThreadMarker, conf: &AnyObject) -> Retained<AnyObject> {
     unsafe {
@@ -308,7 +374,7 @@ unsafe fn new_web_view(mtm: MainThreadMarker, conf: &AnyObject) -> Retained<AnyO
         let a: objc2::rc::Allocated<AnyObject> = msg_send![cls, alloc];
         let wv: Retained<AnyObject> = msg_send![a, initWithFrame: frame, configuration: conf];
         // Google's sign-in refuses an embedded browser's own name; a Safari one is let in.
-        let ua = NSString::from_str("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1");
+        let ua = NSString::from_str(WEB_UA);
         let _: () = msg_send![&*wv, setCustomUserAgent: &*ua];
         let ui = POPUPS.with(|p| p.get_or_init(|| PopupDelegate::new(mtm)).clone());
         let _: () = msg_send![&*wv, setUIDelegate: &*ui];
