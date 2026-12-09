@@ -454,34 +454,37 @@ fn about_view(app: &mut App, ui: &mut Ui, r: Rect, t: &soundpuff_core::api::Trac
     let _ = app;
     super::screens::vscroll(ui.ctx()).id_salt("np-about").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(8.0);
-        // The counts, as tiles.
-        let stats = [(None, t.plays, "再生"), (Some(soundpuff_core::icons::HEART), t.likes, "いいね"), (Some(soundpuff_core::icons::REPEAT), t.reposts, "リポスト"), (Some(soundpuff_core::icons::COMMENT), t.comments, "コメント")];
-        let w = ui.available_width();
-        let gap = 8.0;
-        let tw = (w - gap * 3.0) / 4.0;
-        let (row, _) = ui.allocate_exact_size(vec2(w, 72.0), Sense::hover());
-        for (k, (icon, n, name)) in stats.into_iter().enumerate() {
-            let c = Rect::from_min_size(pos2(row.left() + (tw + gap) * k as f32, row.top()), vec2(tw, 72.0));
-            ui.painter().rect_filled(c, 12.0, rgb(themes::current().menu).gamma_multiply(0.8));
+        // The counts in one quiet line, icon and number, as SoundCloud's own track page.
+        let stats = [(None, t.plays), (Some(soundpuff_core::icons::HEART), t.likes), (Some(soundpuff_core::icons::REPEAT), t.reposts), (Some(soundpuff_core::icons::COMMENT), t.comments)];
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let mut x = row.left();
+        for (icon, n) in stats {
+            let c = pos2(x + 7.0, row.center().y);
             match icon {
-                Some(i) => soundpuff_core::icons::paint(ui.painter(), i, pos2(c.center().x, c.top() + 18.0), 16.0, dim()),
-                None => play_glyph(ui, pos2(c.center().x, c.top() + 18.0), 6.0, true, false, dim()),
+                Some(i) => soundpuff_core::icons::paint(ui.painter(), i, c, 15.0, dim()),
+                None => play_glyph(ui, c, 6.0, true, false, dim()),
             }
-            ui.painter().text(pos2(c.center().x, c.top() + 40.0), Align2::CENTER_CENTER, soundpuff_core::fmt_count(n), super::style::bold(16.0), text());
-            ui.painter().text(pos2(c.center().x, c.top() + 59.0), Align2::CENTER_CENTER, tl(name), FontId::proportional(11.0), dim());
+            let r = ui.painter().text(pos2(x + 19.0, row.center().y), Align2::LEFT_CENTER, soundpuff_core::fmt_count(n), super::style::bold(14.0), text());
+            x = r.right() + 18.0;
         }
-        ui.add_space(16.0);
-        let mut facts = Vec::new();
+        ui.add_space(10.0);
+        // When it went up, and its genre as a small tag.
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+        let mut x = row.left();
         if !t.created.is_empty() {
-            facts.push(soundpuff_core::ago(&t.created));
+            let r = ui.painter().text(pos2(x, row.center().y), Align2::LEFT_CENTER, soundpuff_core::ago(&t.created), FontId::proportional(13.0), dim());
+            x = r.right() + 10.0;
         }
         if !t.genre.is_empty() {
-            facts.push(format!("# {}", t.genre));
+            let g = ui.painter().layout_no_wrap(t.genre.clone(), FontId::proportional(12.0), text());
+            let tag = Rect::from_min_size(pos2(x, row.center().y - 12.0), vec2(g.size().x + 20.0, 24.0));
+            ui.painter().rect_filled(tag, 12.0, text().gamma_multiply(0.12));
+            ui.painter().galley(pos2(tag.left() + 10.0, tag.center().y - g.size().y / 2.0), g, text());
         }
-        if !facts.is_empty() {
-            ui.label(egui::RichText::new(facts.join("  ·  ")).size(14.0).color(dim()));
-            ui.add_space(12.0);
-        }
+        ui.add_space(14.0);
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(line, 0.0, faint().gamma_multiply(0.3));
+        ui.add_space(14.0);
         if t.description.is_empty() {
             ui.label(egui::RichText::new(tl("説明はありません")).size(15.0).color(faint()));
         } else {
