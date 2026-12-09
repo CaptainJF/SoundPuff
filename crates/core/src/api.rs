@@ -699,8 +699,43 @@ impl Api {
     }
 
     /// The signed-in account. An error here with a token set means it's no longer valid.
+    /// `get`, and the answer kept on disk as `name` (see `saved`).
+    fn get_saved(&self, url: &str, name: &str) -> Result<Value> {
+        let j = self.get(url)?;
+        let dir = crate::cache_root().join("saved");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(format!("{name}.json")), j.to_string());
+        Ok(j)
+    }
+
+    /// The last answer kept as `name`: shown at once on the next start while a fresh one is
+    /// fetched (Home's shelves take the server a second or more).
+    fn saved(name: &str) -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(crate::cache_root().join("saved").join(format!("{name}.json"))).ok()?).ok()
+    }
+
+    /// Forgets the kept answers (they're the account's own; on sign-out).
+    pub fn forget_saved() {
+        let _ = std::fs::remove_dir_all(crate::cache_root().join("saved"));
+    }
+
+    /// The account as last seen (`me`'s copy on disk), if any.
+    pub fn me_saved() -> Option<User> {
+        Self::saved("me").filter(|j| j["id"].as_u64().is_some()).map(|j| parse_user(&j))
+    }
+
+    /// Home's shelves as last seen, if any.
+    pub fn home_saved() -> Option<Vec<Shelf>> {
+        Self::saved("home").and_then(|j| parse_home(&j).ok()).filter(|s| !s.is_empty())
+    }
+
+    /// Recently played as last seen, if any.
+    pub fn recent_saved() -> Option<Vec<Card>> {
+        Self::saved("recent").map(|j| parse_recent(&j))
+    }
+
     pub fn me(&self) -> Result<User> {
-        let j = self.get(&format!("{API}/me"))?;
+        let j = self.get_saved(&format!("{API}/me"), "me")?;
         anyhow::ensure!(j["id"].as_u64().is_some(), "{}", tl("アカウントを読めません").to_string());
         Ok(parse_user(&j))
     }
@@ -756,8 +791,23 @@ impl Api {
     }
 
     pub fn home(&self) -> Result<Vec<Shelf>> {
-        let j = self.get(&format!("{API}/mixed-selections?limit=20"))?;
-        let rows = j["collection"].as_array().context("collection がありません")?;
+        let j = self.get_saved(&format!("{API}/mixed-selections?limit=20"), "home")?;
+        parse_home(&j)
+    }
+
+}
+
+fn parse_recent(j: &Value) -> Vec<Card> {
+    j["collection"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|it| ["system_playlist", "playlist", "user"].iter().find(|k| it[**k].is_object()).and_then(|k| parse_card(&it[*k])))
+        .collect()
+}
+
+fn parse_home(j: &Value) -> Result<Vec<Shelf>> {
+    let rows = j["collection"].as_array().context("collection がありません")?;
         Ok(rows
             .iter()
             .map(|m| Shelf {
@@ -768,8 +818,9 @@ impl Api {
             })
             .filter(|s: &Shelf| !s.items.is_empty())
             .collect())
-    }
+}
 
+impl Api {
     /// A card's tracks (not for a person).
     pub fn card_tracks(&self, t: &Target) -> Result<Vec<Track>> {
         match t {
@@ -884,13 +935,8 @@ impl Api {
     /// The library's front page, its parts fetched at once.
     /// Playlists, lists and people played lately (the library's Recently played).
     pub fn recent(&self) -> Result<Vec<Card>> {
-        let j = self.get(&format!("{API}/me/play-history/contexts?limit=12&linked_partitioning=1"))?;
-        Ok(j["collection"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|it| ["system_playlist", "playlist", "user"].iter().find(|k| it[**k].is_object()).and_then(|k| parse_card(&it[*k])))
-            .collect())
+        let j = self.get_saved(&format!("{API}/me/play-history/contexts?limit=12&linked_partitioning=1"), "recent")?;
+        Ok(parse_recent(&j))
     }
 
     pub fn overview(&self, user_id: u64) -> Result<Overview> {

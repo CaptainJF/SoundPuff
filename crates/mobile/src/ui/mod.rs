@@ -243,6 +243,10 @@ impl App {
             lang: settings.lang,
         };
         app.load_home(&cc.egui_ctx);
+        // What was last seen, at once; the fresh answers replace it when they come.
+        if let Some(h) = soundpuff_core::api::Api::home_saved() {
+            app.home = Load::Ready(h);
+        }
         if app.signed_in() {
             app.load_me(&cc.egui_ctx);
         }
@@ -636,6 +640,7 @@ impl App {
         self.discover = Load::Idle;
         self.liked.clear();
         self.liked_loaded = false;
+        soundpuff_core::api::Api::forget_saved();
         // And everyone's again once signed out.
         self.home = Load::Idle;
     }
@@ -1053,3 +1058,4 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     }
 }
+
