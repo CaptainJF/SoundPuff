@@ -14,12 +14,12 @@ case "$MODE" in
   *) echo "使い方: $0 [sim|ipa]"; exit 1 ;;
 esac
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
-cargo build -p soundpuff-mobile --release --target "$TARGET" --bin soundpuff-ios
+cargo build -p soundpuff-mobile --profile ios --target "$TARGET" --bin soundpuff-ios
 
 OUT="target/ios/$MODE"
 APP="$OUT/SoundPuff.app"
 rm -rf "$OUT"; mkdir -p "$APP"
-cp "target/$TARGET/release/soundpuff-ios" "$APP/SoundPuff"
+cp "target/$TARGET/ios/soundpuff-ios" "$APP/SoundPuff"
 sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/" -e "s/__VERSION__/$VERSION/g" -e "s/__PLATFORM__/$PLATFORM/" ios/Info.plist > "$APP/Info.plist"
 plutil -lint "$APP/Info.plist" >/dev/null
 for s in 2 3; do

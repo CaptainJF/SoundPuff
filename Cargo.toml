@@ -52,3 +52,9 @@ winresource = "0.1"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# The iPhone build: smaller code over the last bit of speed, and no unwinding tables.
+[profile.ios]
+inherits = "release"
+opt-level = "z"
+panic = "abort"
