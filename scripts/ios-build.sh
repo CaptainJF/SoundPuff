@@ -23,7 +23,7 @@ cp "target/$TARGET/ios/soundpuff-ios" "$APP/SoundPuff"
 sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/" -e "s/__VERSION__/$VERSION/g" -e "s/__PLATFORM__/$PLATFORM/" ios/Info.plist > "$APP/Info.plist"
 plutil -lint "$APP/Info.plist" >/dev/null
 for s in 2 3; do
-  sips -z $((60*s)) $((60*s)) assets/icon.png --out "$APP/AppIcon60x60@${s}x.png" >/dev/null
+  sips -z $((60*s)) $((60*s)) assets/icon-ios.png --out "$APP/AppIcon60x60@${s}x.png" >/dev/null
 done
 printf 'APPL????' > "$APP/PkgInfo"
 
