@@ -869,12 +869,13 @@ impl eframe::App for App {
         }
 
         // The player slides up from the bottom and back down, easing in place (as iOS sheets).
-        // A stiff spring with no bounce (the official app's sheet: about 0.4 s), carrying on
-        // with a flick's speed when the finger lets it go.
+        // The official app's: UIView's spring animation of 0.4 s, damping 1 (no bounce), its
+        // starting speed the finger's (SCPlayerKit's NewPlayerTransitionDriver). A critically
+        // damped spring settles in about 8.6 / ω, so ω = 8.6 / 0.4.
         let goal = if self.nav.player_open() { 1.0 } else { 0.0 };
         if self.np_show != goal || self.np_vel != 0.0 {
             let dt = ctx.input(|i| i.stable_dt).min(0.05);
-            let w = std::f32::consts::TAU / 0.4;
+            let w = 8.6 / 0.4;
             for _ in 0..4 {
                 let h = dt / 4.0;
                 let a = -w * w * (self.np_show - goal) - 2.0 * w * self.np_vel;
