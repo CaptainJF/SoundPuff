@@ -4,9 +4,13 @@
 //! tiny texture, so it's smooth at any refresh rate and costs next to nothing.
 //! The idea follows Kawarp (MIT, Better Lyrics); this is our own GLSL.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(not(target_os = "ios"))]
+use std::sync::Mutex;
 
+#[cfg(not(target_os = "ios"))]
 use eframe::egui_glow;
+#[cfg(not(target_os = "ios"))]
 use eframe::glow::{self, HasContext};
 
 /// What one frame of the backdrop shows.
@@ -24,6 +28,7 @@ pub struct Frame {
     pub dim: f32,
 }
 
+#[cfg(not(target_os = "ios"))]
 struct Gl {
     program: glow::Program,
     vao: glow::VertexArray,
@@ -33,11 +38,14 @@ struct Gl {
     loc: Vec<Option<glow::UniformLocation>>,
 }
 
+#[cfg(not(target_os = "ios"))]
 const UNIFORMS: [&str; 7] = ["u_a", "u_b", "u_blend", "u_time", "u_zoom", "u_dim", "u_res"];
 
+#[cfg(not(target_os = "ios"))]
 /// `None` until first drawn; `Some(None)` if the GPU couldn't build it.
 static GL: Mutex<Option<Option<Gl>>> = Mutex::new(None);
 
+#[cfg(not(target_os = "ios"))]
 const VERT: &str = r#"
 OUT vec2 v_uv;
 void main() {
@@ -47,6 +55,7 @@ void main() {
 }
 "#;
 
+#[cfg(not(target_os = "ios"))]
 const FRAG: &str = r#"
 precision highp float;
 uniform sampler2D u_a;
@@ -121,6 +130,7 @@ void main() {
 }
 "#;
 
+#[cfg(not(target_os = "ios"))]
 unsafe fn build(gl: &glow::Context) -> Result<Gl, String> {
     unsafe {
         let ver = egui_glow::ShaderVersion::get(gl);
@@ -168,6 +178,7 @@ unsafe fn build(gl: &glow::Context) -> Result<Gl, String> {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 unsafe fn upload(gl: &glow::Context, tex: glow::Texture, img: &egui::ColorImage) {
     unsafe {
         let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
@@ -200,11 +211,13 @@ pub fn readable_dim(shown: f32) -> f32 {
     (KNEE + room * (1.0 - (-(shown - KNEE) / room).exp())) / shown
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Whether the GPU couldn't build the shader (then callers paint their old backdrop).
 pub fn failed() -> bool {
     matches!(*GL.lock().unwrap(), Some(None))
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Paint `f` over `rect`. Needs the glow renderer; does nothing (and `failed` turns
 /// true) where the shader can't be built.
 pub fn paint(p: &egui::Painter, rect: egui::Rect, f: Frame) {
@@ -256,3 +269,13 @@ pub fn paint(p: &egui::Painter, rect: egui::Rect, f: Frame) {
     });
     p.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 }
+
+// iOS draws with wgpu (Metal), where this GL shader can't run: callers paint their still
+// backdrop instead.
+#[cfg(target_os = "ios")]
+pub fn failed() -> bool {
+    true
+}
+
+#[cfg(target_os = "ios")]
+pub fn paint(_p: &egui::Painter, _rect: egui::Rect, _f: Frame) {}

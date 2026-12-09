@@ -69,13 +69,20 @@ pub fn fonts(ctx: &egui::Context) {
     // the official app's text does). All mapped, not read: only the glyphs drawn take memory.
     let mut fonts = egui::FontDefinitions::default();
     let map = |path: &str| -> Option<&'static [u8]> {
+        // The simulator's system files sit under its runtime root, not the Mac's /System.
+        #[cfg(target_os = "ios")]
+        let path = &format!("{}{path}", std::env::var("SIMULATOR_ROOT").unwrap_or_default());
         let file = std::fs::File::open(path).ok()?;
         // Safety: system fonts don't change while the app runs.
         let m = unsafe { memmap2::Mmap::map(&file) }.ok()?;
         Some(Box::leak(Box::new(m)))
     };
     let mut order: Vec<String> = Vec::new();
+    #[cfg(target_os = "ios")]
+    let (first, cjk) = (["/System/Library/Fonts/Core/SFUI.ttf"], ["/System/Library/Fonts/Core/HiraginoKakuGothic.ttc", "/System/Library/Fonts/Core/AppleSDGothicNeo.ttc"]);
+    #[cfg(not(target_os = "ios"))]
     let first = ["/system/fonts/Roboto-Regular.ttf"];
+    #[cfg(not(target_os = "ios"))]
     let cjk = ["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansJP-Regular.otf", "/system/fonts/DroidSansFallback.ttf", "/system/fonts/NotoSansKR-Regular.otf"];
     for path in first {
         if let Some(b) = map(path) {
@@ -122,6 +129,14 @@ pub fn fonts(ctx: &egui::Context) {
     let mut bold_fam = Vec::new();
     if let Some(b) = map("/system/fonts/DroidSans-Bold.ttf") {
         fonts.font_data.insert("bold".into(), Arc::new(egui::FontData::from_static(b)));
+        bold_fam.push("bold".to_string());
+    }
+    // iOS: Hiragino's second face is its bold (W6), Japanese included.
+    #[cfg(target_os = "ios")]
+    if let Some(b) = map("/System/Library/Fonts/Core/HiraginoKakuGothic.ttc") {
+        let mut d = egui::FontData::from_static(b);
+        d.index = 1;
+        fonts.font_data.insert("bold".into(), Arc::new(d));
         bold_fam.push("bold".to_string());
     }
     let _ = cjk_name;

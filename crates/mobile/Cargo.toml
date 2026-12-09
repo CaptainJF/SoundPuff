@@ -10,12 +10,32 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 soundpuff-core = { path = "../core", default-features = false, features = ["rustls"] }
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.37"
 anyhow = "1"
 log = "0.4"
 memmap2 = "0.9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+
+[[bin]]
+name = "soundpuff-ios"
+path = "src/ios_main.rs"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# iOS has no OpenGL ES worth using: egui draws with wgpu (Metal) there.
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSArray", "NSDictionary", "NSValue", "NSURL", "NSURLRequest", "NSHTTPCookie", "NSObject", "NSRunLoop", "NSDate", "NSLocale", "NSThread", "block2"] }
+objc2-ui-kit = { version = "0.3", features = ["std", "UIApplication", "UIResponder", "UIView", "UIWindow", "UIViewController", "UIAlertController", "UITextField", "UIControl", "UIGeometry", "UIScreen", "UIImage", "block2", "objc2-core-foundation", "UIWindowScene", "UIScene", "UISceneDefinitions", "UINavigationController", "UIBarButtonItem", "UIBarItem", "UINavigationItem"] }
+objc2-web-kit = { version = "0.3", features = ["std", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKHTTPCookieStore", "WKNavigation", "WKNavigationDelegate", "objc2-core-foundation", "block2"] }
+objc2-avf-audio = { version = "0.3", features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
+objc2-media-player = { version = "0.3", features = ["std", "MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPRemoteCommandEvent", "MPMediaItem", "block2"] }
+objc2-core-foundation = "0.3"
+log = { version = "0.4", features = ["std"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }

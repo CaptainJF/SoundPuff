@@ -115,11 +115,24 @@ pub fn safe_area(ctx: &egui::Context, full: egui::Rect) -> egui::Rect {
         let [l, t, r, b] = android::insets();
         return egui::Rect::from_min_max(full.min + egui::vec2(l as f32 / ppp, t as f32 / ppp), full.max - egui::vec2(r as f32 / ppp, b as f32 / ppp));
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = ctx;
+        let [l, t, r, b] = ios::insets();
+        return egui::Rect::from_min_max(full.min + egui::vec2(l, t), full.max - egui::vec2(r, b));
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = ctx;
         full
     }
+}
+
+macro_rules! on_ios {
+    ($($body:tt)*) => {{
+        #[cfg(target_os = "ios")]
+        { $($body)* }
+    }};
 }
 
 macro_rules! on_android {
@@ -138,14 +151,17 @@ pub fn now_playing(t: &Track, playing: bool) {
 pub fn now_playing_at(t: &Track, playing: bool, pos_ms: i64) {
     let _ = (t, playing, pos_ms);
     on_android!(android::now_playing(t, playing, pos_ms));
+    on_ios!(ios::now_playing(t.title.clone(), t.artist.clone(), t.duration_ms, pos_ms, playing));
 }
 
 pub fn stop_service() {
     on_android!(android::call_void("stopPlayback", "(Landroid/app/Activity;)V", &[]));
+    on_ios!(ios::stop());
 }
 
 pub fn start_login() {
     on_android!(android::call_void("startLogin", "(Landroid/app/Activity;)V", &[]));
+    on_ios!(ios::start_login());
 }
 
 /// A fresh token after `old` was refused: the site renews it in an unseen page with the
@@ -155,7 +171,11 @@ pub fn refresh_token(old: &str) -> Option<String> {
     {
         android::refresh_token(old)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        ios::refresh_token(old)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = old;
         None
@@ -164,6 +184,7 @@ pub fn refresh_token(old: &str) -> Option<String> {
 
 pub fn clear_login() {
     on_android!(android::call_void("clearLogin", "(Landroid/app/Activity;)V", &[]));
+    on_ios!(ios::clear_login());
 }
 
 /// Where the search field sits, in pixels, and what it shows: sent to Android only when it
@@ -207,17 +228,23 @@ pub fn end_frame(covered: bool) {
 pub fn ask_text(title: &str, current: &str) {
     let _ = (title, current);
     on_android!(android::ask_text(title, current));
+    on_ios!(ios::ask_text(title.to_string(), current.to_string()));
 }
 
 pub fn open_url(url: &str) {
     let _ = url;
     on_android!(android::open_url(url));
+    on_ios!(ios::open_url(url.to_string()));
 }
 
 /// Back on the first page: the app goes behind (and keeps playing), as music apps do.
 pub fn move_to_back() {
     on_android!(android::call_void("moveToBack", "(Landroid/app/Activity;)V", &[]));
 }
+
+#[cfg(target_os = "ios")]
+#[path = "ios.rs"]
+pub mod ios;
 
 #[cfg(target_os = "android")]
 pub mod android {

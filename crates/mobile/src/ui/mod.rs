@@ -156,6 +156,8 @@ impl App {
         style::fonts(&cc.egui_ctx);
         #[cfg(target_os = "android")]
         platform::android::set_ctx(&cc.egui_ctx);
+        #[cfg(target_os = "ios")]
+        platform::ios::set_ctx(&cc.egui_ctx);
         let settings = platform::Settings::load();
         themes::set(settings.theme.min(themes::ALL.len() - 1));
         soundpuff_core::i18n::set(settings.lang);
@@ -641,7 +643,13 @@ impl eframe::App for App {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        platform::stop_service();
+    }
+
+    #[cfg(target_os = "ios")]
+    fn on_exit(&mut self) {
         platform::stop_service();
     }
 }
