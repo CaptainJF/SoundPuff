@@ -5073,6 +5073,7 @@ dependencies = [
  "objc2-web-kit",
  "reqwest",
  "serde_json",
+ "skrifa",
  "soundpuff-core",
  "winit",
 ]

@@ -57,4 +57,6 @@ strip = true
 [profile.ios]
 inherits = "release"
 opt-level = "s"
-panic = "abort"
+# Unwind, not abort: a panic in one worker thread (a bad answer, an odd font) stops that
+# thread only, not the whole app.
+panic = "unwind"

@@ -75,6 +75,9 @@ pub fn fonts(ctx: &egui::Context) {
         let file = std::fs::File::open(path).ok()?;
         // Safety: system fonts don't change while the app runs.
         let m = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+        // Only what egui can read (it uses skrifa): which fonts a phone has, and in what
+        // form, differs by iOS version, and one it can't read would stop the app.
+        skrifa::FontRef::from_index(&m[..], 0).ok()?;
         Some(Box::leak(Box::new(m)))
     };
     let mut order: Vec<String> = Vec::new();
@@ -97,7 +100,7 @@ pub fn fonts(ctx: &egui::Context) {
             let mut d = egui::FontData::from_static(b);
             // iOS: the collection opens on W1, a hairline; the system's own Japanese is W3.
             #[cfg(target_os = "ios")]
-            if path.contains("Hiragino") {
+            if path.contains("Hiragino") && skrifa::FontRef::from_index(b, HIRAGINO_W3).is_ok() {
                 d.index = HIRAGINO_W3;
                 d = d.tweak(hiragino_shift());
             }
@@ -168,7 +171,8 @@ pub fn fonts(ctx: &egui::Context) {
         }
         if let Some(b) = map("/System/Library/Fonts/Core/HiraginoKakuGothic.ttc") {
             let mut d = egui::FontData::from_static(b);
-            d.index = HIRAGINO_W6;
+            // (Older iOS may lack that face: the regular one, then.)
+            d.index = [HIRAGINO_W6, HIRAGINO_W3, 0].into_iter().find(|i| skrifa::FontRef::from_index(b, *i).is_ok()).unwrap_or(0);
             d = d.tweak(hiragino_shift());
             fonts.font_data.insert("bold-cjk".into(), Arc::new(d));
             bold_fam.push("bold-cjk".to_string());

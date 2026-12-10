@@ -15,6 +15,7 @@ egui = "0.37"
 anyhow = "1"
 log = "0.4"
 memmap2 = "0.9"
+skrifa = "0.44"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
