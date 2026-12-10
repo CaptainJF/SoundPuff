@@ -6478,7 +6478,23 @@ fn update_dialog(&mut self, ctx: &egui::Context) {
                     p.galley(pos2(x + dx, screen_y + dy), glow.clone(), Color32::WHITE);
                 }
             }
-            p.galley(pos2(x, screen_y), galley, base);
+            // The lines not sung now go soft, more the further away (none while the listener
+            // scrolls): the line drawn faint in two rings around its place.
+            let blur = if holding || on { 0.0 } else { (1.0 - a) * (dist.min(3) as f32) * 0.7 * (fs / 24.0) };
+            if blur < 0.3 {
+                p.galley(pos2(x, screen_y), galley, base);
+            } else {
+                let col = dimc(alpha * 0.4);
+                let ring = col.gamma_multiply(0.25);
+                let at = pos2(x, screen_y);
+                for (r, n) in [(blur, 10), (blur * 0.5, 6)] {
+                    for k in 0..n {
+                        let ang = k as f32 * std::f32::consts::TAU / n as f32 + r;
+                        p.galley_with_override_text_color(at + vec2(ang.cos(), ang.sin()) * r, galley.clone(), ring);
+                    }
+                }
+                p.galley_with_override_text_color(at, galley, col.gamma_multiply(0.6));
+            }
         }
         if self.lyrics_size != Vec2::ZERO {
             // Glides with the last line, not ahead of it.

@@ -5,6 +5,23 @@ dialog: the lines starting with `- ` under the line `日本語` in Japanese, und
 in English and under `한국어` in Korean (English is shown where there's no Korean).
 The notes stay plain text, since older versions of the app show them as they are.
 
+## v0.1.22
+
+日本語
+- 歌詞の全画面表示で、今歌っている行以外をぼかすようにしました。離れた行ほど強くぼけます（手でスクロール中はぼかしません）
+- Mac で、再生中ビューの左上に暗い帯が出ていたのを直し、「⌄」と「…」を窓のボタンと同じ高さにそろえました
+- Mac で、歌詞の自動割り当てが動かなかったのを直しました（Homebrew の whisper-cpp を使います）
+
+English
+- Full-screen lyrics now blur the lines not being sung, more the further away (not while you scroll by hand)
+- Mac: fixed a dark strip at the top left of now playing, and lined up ⌄ and … with the window buttons
+- Mac: automatic lyric timing works now (it uses whisper-cpp from Homebrew)
+
+한국어
+- 가사 전체 화면에서 지금 부르는 줄 이외를 흐리게 했습니다. 멀리 있는 줄일수록 더 흐려집니다 (손으로 스크롤하는 중에는 흐리게 하지 않습니다)
+- Mac에서 재생 화면 왼쪽 위에 어두운 띠가 나오던 것을 고치고, 「⌄」와 「…」를 창 버튼과 같은 높이로 맞췄습니다
+- Mac에서 가사 자동 타이밍이 작동하지 않던 것을 고쳤습니다 (Homebrew의 whisper-cpp를 사용합니다)
+
 ## v0.1.21
 
 日本語
