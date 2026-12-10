@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "macos"))]
 const ENGINE: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
 const MODEL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin";
 
@@ -40,6 +41,32 @@ fn download(http: &reqwest::blocking::Client, url: &str, to: &Path, progress: &d
 fn ensure(http: &reqwest::blocking::Client, say: &dyn Fn(String)) -> Result<(PathBuf, PathBuf)> {
     let d = dir();
     std::fs::create_dir_all(&d)?;
+    let exe = engine(http, &d, say)?;
+    let model = d.join("ggml-small.bin");
+    if !model.exists() {
+        download(http, MODEL, &model, &|p| say(format!("{} {:.0}%", crate::i18n::tl("認識モデルをダウンロード中…"), p * 100.0)))?;
+    }
+    Ok((exe, model))
+}
+
+/// macOS: whisper.cpp publishes no Mac build, so Homebrew's (`brew install whisper-cpp`, built
+/// with Metal) is used. An app opened from Finder doesn't get the shell's PATH, so the usual
+/// Homebrew places are looked at as well.
+#[cfg(target_os = "macos")]
+fn engine(_http: &reqwest::blocking::Client, _d: &Path, _say: &dyn Fn(String)) -> Result<PathBuf> {
+    let mut dirs: Vec<PathBuf> = vec!["/opt/homebrew/bin".into(), "/usr/local/bin".into()];
+    if let Some(p) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&p));
+    }
+    dirs.into_iter()
+        .map(|d| d.join("whisper-cli"))
+        .find(|p| p.is_file())
+        .ok_or_else(|| anyhow::anyhow!("{}", crate::i18n::tl("認識エンジン whisper-cpp が見つかりません。ターミナルで「brew install whisper-cpp」を実行してから、もう一度試してください（Homebrew は https://brew.sh から入れられます）")))
+}
+
+/// Windows: the official build, fetched the first time.
+#[cfg(not(target_os = "macos"))]
+fn engine(http: &reqwest::blocking::Client, d: &Path, say: &dyn Fn(String)) -> Result<PathBuf> {
     let exe = d.join("whisper-cli.exe");
     if !exe.exists() {
         let zip_path = d.join("engine.zip");
@@ -56,11 +83,7 @@ fn ensure(http: &reqwest::blocking::Client, say: &dyn Fn(String)) -> Result<(Pat
         }
         let _ = std::fs::remove_file(&zip_path);
     }
-    let model = d.join("ggml-small.bin");
-    if !model.exists() {
-        download(http, MODEL, &model, &|p| say(format!("{} {:.0}%", crate::i18n::tl("認識モデルをダウンロード中…"), p * 100.0)))?;
-    }
-    Ok((exe, model))
+    Ok(exe)
 }
 
 fn write_wav(path: &Path, pcm: &[f32]) -> Result<()> {
