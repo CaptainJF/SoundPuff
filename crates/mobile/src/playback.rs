@@ -34,6 +34,10 @@ pub struct Playback {
     repaint: Option<egui::Context>,
     /// Where to start the restored song (the last one, as left), until it's played.
     resume: Option<(u64, f64)>,
+    /// Since when it's been paused (a long pause outlives the song's stream addresses).
+    paused_at: Option<Instant>,
+    /// The position last seen moving, and when (to notice playback that has stalled).
+    moved: (f64, Instant),
     /// Seconds the next song fades in over the end of this one (0: off).
     pub xfade: f64,
     /// The next song, read ahead for the crossfade (its id, and the song once here).
@@ -73,6 +77,8 @@ impl Playback {
                 recorded: 0,
                 xfade: std::fs::read_to_string(Self::xfade_file()).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0),
                 next_ready: None,
+                paused_at: None,
+                moved: (0.0, Instant::now()),
                 saved: (0, 0),
             })
         });
@@ -102,6 +108,7 @@ impl Playback {
         }
         self.save();
         self.crossfade_tick();
+        self.stall_tick();
         if self.song.as_ref().is_some_and(|s| s.ended()) && self.loading.is_none() {
             self.song = None;
             match self.queue.ended() {
@@ -223,6 +230,14 @@ impl Playback {
             }
             return;
         }
+        // Back after a long pause: the stream's addresses (and maybe the phone's audio
+        // output) have run out by now, so it's loaded again where it was.
+        if !paused && self.paused_at.is_some_and(|at| at.elapsed() > Duration::from_secs(180)) {
+            self.paused_at = None;
+            self.reload_here(true);
+            return;
+        }
+        self.paused_at = if paused { Some(Instant::now()) } else { None };
         self.paused = paused;
         if let Some(p) = &self.player {
             p.set_paused(paused);
@@ -295,6 +310,40 @@ impl Playback {
                     Err(e) => log::warn!("play not recorded ({}): {e}", t.id),
                 }
             });
+        }
+    }
+
+    /// The current song loaded afresh, carrying on from where it is (with a new audio
+    /// output too, if `new_output`).
+    fn reload_here(&mut self, new_output: bool) {
+        let Some(t) = self.queue.current().cloned() else { return };
+        let at = self.position();
+        log::info!("reloading {} at {at:.1}s", t.id);
+        if new_output {
+            if let Some(p) = &self.player {
+                p.stop();
+            }
+            match Player::new() {
+                Ok(p) => self.player = Some(p),
+                Err(e) => log::warn!("audio: {e}"),
+            }
+        }
+        // A fresh copy of the track (a new permit), then the song from that point.
+        self.play(Track { auth: String::new(), ..t.clone() });
+        self.resume = Some((t.id, at));
+    }
+
+    /// Playing, yet not moving for a while (its stream stopped coming): load it again there.
+    fn stall_tick(&mut self) {
+        let Some(song) = &self.song else { return };
+        let pos = song.position();
+        if self.paused || self.loading.is_some() || song.ended() || (pos - self.moved.0).abs() > 0.05 {
+            self.moved = (pos, Instant::now());
+            return;
+        }
+        if self.moved.1.elapsed() > Duration::from_secs(8) {
+            self.moved = (pos, Instant::now());
+            self.reload_here(false);
         }
     }
 
