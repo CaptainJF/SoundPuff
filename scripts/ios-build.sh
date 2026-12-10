@@ -9,8 +9,8 @@ MODE="${1:-sim}"
 BUNDLE_ID="${BUNDLE_ID:-io.github.captainjf.soundpuff}"
 VERSION="$(grep -m1 '^version' crates/mobile/Cargo.toml | cut -d'"' -f2)"
 case "$MODE" in
-  sim) TARGET=aarch64-apple-ios-sim; PLATFORM=iPhoneSimulator ;;
-  ipa) TARGET=aarch64-apple-ios; PLATFORM=iPhoneOS ;;
+  sim) TARGET=aarch64-apple-ios-sim; PLATFORM=iPhoneSimulator; VT_PLATFORM=iossim ;;
+  ipa) TARGET=aarch64-apple-ios; PLATFORM=iPhoneOS; VT_PLATFORM=ios ;;
   *) echo "使い方: $0 [sim|ipa]"; exit 1 ;;
 esac
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
@@ -20,6 +20,9 @@ OUT="target/ios/$MODE"
 APP="$OUT/SoundPuff.app"
 rm -rf "$OUT"; mkdir -p "$APP"
 cp "target/$TARGET/ios/soundpuff-ios" "$APP/SoundPuff"
+# iOS 27 が、SDK 27 以降で作った「UIScene を使わないアプリ」を起動時に落とすため、SDK 26 で作った
+# 扱いにする（winit は UIScene を使わない）。winit が UIScene に対応したら外す。
+xcrun vtool -set-build-version "$VT_PLATFORM" 15.0 26.0 -replace -output "$APP/SoundPuff" "$APP/SoundPuff"
 sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/" -e "s/__VERSION__/$VERSION/g" -e "s/__PLATFORM__/$PLATFORM/" ios/Info.plist > "$APP/Info.plist"
 plutil -lint "$APP/Info.plist" >/dev/null
 for s in 2 3; do
