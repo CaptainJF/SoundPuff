@@ -63,6 +63,28 @@ iPhone の AltStore から ipa を入れる。同じ Wi-Fi なら 7日ごとの�
   `BUNDLE_ID=io.github.<自分の名前>.soundpuff scripts/ios-build.sh ipa` で変えて作り直します
   （Sideloadly は自動で ID を変えてくれることもあります）。
 
+## 別の Apple ID で入れる
+
+ipa は署名なしで、プロビジョニングプロファイル・entitlements・チーム ID・キーチェーンなど、
+特定の Apple ID に結びつくものは入っていません。アプリもバンドル ID に頼らずに動きます
+（保存先はアプリ自身のフォルダ）。どの Apple ID でも署名し直せば入ります。
+
+ただし、バンドル ID は世界で 1 つのチームしか使えません。既定の `io.github.captainjf.soundpuff`
+は登録済みなので、別の Apple ID では次のどちらかにしてください。
+
+- **Sideloadly や AltStore で入れる**: バンドル ID は自動で（または「Change bundle ID」で）
+  その人用に変えられるので、配った ipa をそのまま使えます。
+- **自分でビルドする**: 重ならないバンドル ID を付けて作ります。
+
+  ```bash
+  BUNDLE_ID=com.あなたの名前.soundpuff scripts/ios-build.sh ipa
+  ```
+
+  あとは「実機の iPhone に入れる」の手順どおり、その ID のプロファイルで署名します。
+
+バンドル ID が違うと別のアプリ扱いになり、ログインや保存した設定は引き継がれません
+（入れ直したら最初にログインし直します）。
+
 ## できること・まだのこと（第1段階）
 
 - できる: ログイン（soundcloud.com のログイン画面を WebView で開き、`oauth_token` クッキーを受け取る）、
